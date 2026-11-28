@@ -83,8 +83,9 @@ public class RoomService {
         return mapToRoomResponse(savedRoom, leaderId);
     }
 
+    @Transactional(readOnly = true)
     public RoomResponse getRoom(UUID roomId, UUID currentUserId) {
-        Room room = roomRepository.findById(roomId)
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
 
         validateRoomNotExpired(room);
@@ -92,18 +93,44 @@ public class RoomService {
         return mapToRoomResponse(room, currentUserId);
     }
 
-    public RoomResponse getRoomByInviteCode(String inviteCode, UUID currentUserId) {
-        Room room = roomRepository.findByInviteCode(inviteCode.toLowerCase().trim())
-                .orElseThrow(() -> new NoSuchElementException("Room not found with invite code: " + inviteCode));
+    @Transactional(readOnly = true)
+    public RoomResponse getRoomByInviteCode(String inviteCodeOrId, UUID currentUserId) {
+        String clean = inviteCodeOrId != null ? inviteCodeOrId.trim() : "";
+        Room room;
+        if (clean.matches("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) {
+            room = roomRepository.findByIdWithLeader(UUID.fromString(clean))
+                    .or(() -> roomRepository.findByInviteCodeWithLeader(clean.toLowerCase()))
+                    .orElseThrow(() -> new NoSuchElementException("Room not found: " + clean));
+        } else {
+            room = roomRepository.findByInviteCodeWithLeader(clean.toLowerCase())
+                    .orElseThrow(() -> new NoSuchElementException("Room not found with invite code: " + clean));
+        }
 
         validateRoomNotExpired(room);
         return mapToRoomResponse(room, currentUserId);
     }
 
+    @Transactional(readOnly = true)
+    public List<RoomResponse> getUserRooms(UUID userId) {
+        Instant now = Instant.now();
+        List<Room> rooms = roomRepository.findActiveRoomsForUser(userId, now);
+        return rooms.stream()
+                .map(room -> mapToRoomResponse(room, userId))
+                .collect(Collectors.toList());
+    }
+
     @Transactional
-    public EnrollmentResponse enrollMember(String inviteCode, MultipartFile selfie, UUID userId) throws IOException {
-        Room room = roomRepository.findByInviteCode(inviteCode.toLowerCase().trim())
-                .orElseThrow(() -> new NoSuchElementException("Room not found with invite code: " + inviteCode));
+    public EnrollmentResponse enrollMember(String inviteCodeOrId, MultipartFile selfie, UUID userId) throws IOException {
+        String clean = inviteCodeOrId != null ? inviteCodeOrId.trim() : "";
+        Room room;
+        if (clean.matches("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")) {
+            room = roomRepository.findByIdWithLeader(UUID.fromString(clean))
+                    .or(() -> roomRepository.findByInviteCodeWithLeader(clean.toLowerCase()))
+                    .orElseThrow(() -> new NoSuchElementException("Room not found: " + clean));
+        } else {
+            room = roomRepository.findByInviteCodeWithLeader(clean.toLowerCase())
+                    .orElseThrow(() -> new NoSuchElementException("Room not found with invite code: " + clean));
+        }
 
         validateRoomNotExpired(room);
 
@@ -112,7 +139,8 @@ public class RoomService {
 
         // 1. Extract 512-D facial embedding via Python FastAPI service
         byte[] selfieBytes = selfie.getBytes();
-        float[] embedding = photoRoutingService.extractSingleFaceForEnrollment(selfieBytes, selfie.getOriginalFilename());
+        float[] embedding = photoRoutingService.extractSingleFaceForEnrollment(selfieBytes,
+                selfie.getOriginalFilename());
 
         // 2. Determine member role
         boolean isLeader = room.getLeader().getId().equals(user.getId());
@@ -143,8 +171,7 @@ public class RoomService {
                 room.getId(),
                 savedMember.getRole(),
                 savedMember.getEnrolledAt(),
-                isLeader ? "Face enrolled successfully!" : "Face enrolled. Your request is waiting for host approval."
-        );
+                isLeader ? "Face enrolled successfully!" : "Face enrolled. Your request is waiting for host approval.");
     }
 
     @Transactional(readOnly = true)
@@ -177,7 +204,8 @@ public class RoomService {
         roomMemberRepository.save(member);
     }
 
-    public PresignUploadResponse createPresignedUploadUrl(UUID roomId, PresignUploadRequest request, UUID requestingUserId) {
+    public PresignUploadResponse createPresignedUploadUrl(UUID roomId, PresignUploadRequest request,
+            UUID requestingUserId) {
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         validateRoomNotExpired(room);
@@ -209,7 +237,8 @@ public class RoomService {
 
         List<Photo> createdPhotos = new ArrayList<>();
         for (String objectKey : objectKeys) {
-            if (objectKey == null || objectKey.isBlank()) continue;
+            if (objectKey == null || objectKey.isBlank())
+                continue;
             if (!objectKey.startsWith("rooms/" + roomId + "/")) {
                 throw new IllegalArgumentException("Every photo object must belong to the requested room.");
             }
@@ -249,6 +278,7 @@ public class RoomService {
         return createdPhotos;
     }
 
+    @Transactional(readOnly = true)
     public RoomStatusResponse getRoomStatus(UUID roomId) {
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
@@ -265,13 +295,15 @@ public class RoomService {
         return new RoomStatusResponse(total, pending, processing, completed, failed, isProcessing);
     }
 
+    @Transactional(readOnly = true)
     public List<PhotoItemResponse> getMyPhotos(UUID roomId, UUID userId) {
-        Room room = roomRepository.findById(roomId)
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         validateRoomNotExpired(room);
         requireMember(room, userId);
 
-        List<PhotoUserMatch> matches = photoUserMatchRepository.findByRoomIdAndUserIdOrderByCreatedAtDesc(roomId, userId);
+        List<PhotoUserMatch> matches = photoUserMatchRepository.findByRoomIdAndUserIdOrderByCreatedAtDesc(roomId,
+                userId);
 
         return matches.stream().map(match -> {
             Photo photo = match.getPhoto();
@@ -286,13 +318,13 @@ public class RoomService {
                     photo.getStatus(),
                     presignedUrl,
                     match.getSimilarityScore(),
-                    photo.getCreatedAt()
-            );
+                    photo.getCreatedAt());
         }).toList();
     }
 
+    @Transactional(readOnly = true)
     public List<PhotoItemResponse> getAllPhotos(UUID roomId, UUID userId) {
-        Room room = roomRepository.findById(roomId)
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         validateRoomNotExpired(room);
         requireMember(room, userId);
@@ -311,16 +343,17 @@ public class RoomService {
                     photo.getStatus(),
                     presignedUrl,
                     null,
-                    photo.getCreatedAt()
-            );
+                    photo.getCreatedAt());
         }).toList();
     }
 
     /**
-     * Streams S3 objects directly through a ZipOutputStream with Deflater.BEST_SPEED and 8KB buffer.
+     * Streams S3 objects directly through a ZipOutputStream with
+     * Deflater.BEST_SPEED and 8KB buffer.
      * Never loads archives in memory.
      */
-    public void streamZipArchive(UUID roomId, List<DownloadItemDto> items, UUID requestingUserId, OutputStream outputStream) throws IOException {
+    public void streamZipArchive(UUID roomId, List<DownloadItemDto> items, UUID requestingUserId,
+            OutputStream outputStream) throws IOException {
         Room room = roomRepository.findById(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         validateRoomNotExpired(room);
@@ -336,7 +369,8 @@ public class RoomService {
             Set<String> usedFileNames = new HashSet<>();
 
             for (DownloadItemDto item : items) {
-                if (item.objectKey() == null || item.objectKey().isBlank()) continue;
+                if (item.objectKey() == null || item.objectKey().isBlank())
+                    continue;
                 if (!roomObjectKeys.contains(item.objectKey())) {
                     log.warn("Ignoring download request for object outside room {}: {}", roomId, item.objectKey());
                     continue;
@@ -361,7 +395,8 @@ public class RoomService {
                 usedFileNames.add(entryName);
 
                 try {
-                    ResponseInputStream<GetObjectResponse> s3Stream = storageService.getObjectInputStream(item.objectKey());
+                    ResponseInputStream<GetObjectResponse> s3Stream = storageService
+                            .getObjectInputStream(item.objectKey());
                     zipOut.putNextEntry(new ZipEntry(entryName));
 
                     try (s3Stream) {
@@ -380,7 +415,8 @@ public class RoomService {
     }
 
     /**
-     * Explicit deletion of a room by its LEADER. Purges all photos from storage and records from database.
+     * Explicit deletion of a room by its LEADER. Purges all photos from storage and
+     * records from database.
      */
     @Transactional
     public void deleteRoom(UUID roomId, UUID requestingUserId) {
@@ -402,7 +438,8 @@ public class RoomService {
 
     private void requireLeader(Room room, UUID userId) {
         if (userId == null || !room.getLeader().getId().equals(userId)) {
-            throw new org.springframework.security.access.AccessDeniedException("Only the room leader can upload photos.");
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Only the room leader can upload photos.");
         }
     }
 
@@ -445,8 +482,7 @@ public class RoomService {
                 memberCount,
                 photoCount,
                 userRole,
-                membershipStatus
-        );
+                membershipStatus);
     }
 
     private String generateUniqueInviteCode() {
@@ -463,4 +499,3 @@ public class RoomService {
         return UUID.randomUUID().toString().substring(0, 8);
     }
 }
-

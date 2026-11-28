@@ -17,6 +17,7 @@ export const removeAuthToken = (): void => {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(TOKEN_STORAGE_KEY);
   localStorage.removeItem(USER_STORAGE_KEY);
+  window.dispatchEvent(new Event('snaproom_auth_change'));
 };
 
 export class ApiError extends Error {
@@ -76,6 +77,11 @@ export async function apiRequest<T>(
     });
 
     if (!response.ok) {
+      if (response.status === 401 && !skipAuth) {
+        // Token is expired or invalid; clear stale credentials
+        removeAuthToken();
+      }
+
       let errorData: unknown = null;
       try {
         errorData = await response.json();
@@ -88,10 +94,24 @@ export async function apiRequest<T>(
       }
 
       const parsedError = errorData as Record<string, unknown> | string | null;
-      const message =
+      const rawMessage =
         (typeof parsedError === 'object' && parsedError !== null && ((parsedError.message as string) || (parsedError.error as string))) ||
         (typeof parsedError === 'string' && parsedError) ||
-        `Request failed with status ${response.status}`;
+        '';
+
+      // Sanitize messages so internal server or infrastructure details never leak to user
+      let message = rawMessage;
+      if (!message || message.includes('Exception') || message.includes('SQL') || message.includes('org.hibernate') || message.includes('http://') || message.includes('500')) {
+        if (response.status === 401) {
+          message = 'Please sign in with your email and password to continue.';
+        } else if (response.status === 403) {
+          message = 'Access denied. You do not have permission for this room or action.';
+        } else if (response.status === 404) {
+          message = 'The requested resource or room was not found.';
+        } else {
+          message = 'An unexpected server error occurred. Please try again.';
+        }
+      }
 
       throw new ApiError(message, response.status, errorData);
     }

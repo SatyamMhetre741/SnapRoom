@@ -61,7 +61,7 @@ export const uploadService = {
 
   /**
    * Orchestrates batch upload:
-   * 1. Validates files (<= 15MB, jpg/png/webp)
+   * 1. Validates files (<= 25MB, jpg/png/webp)
    * 2. Obtains presigned PUT URLs
    * 3. Uploads directly to storage in parallel (concurrency 3)
    * 4. Calls /process-photos with all objectKeys when complete
@@ -73,12 +73,12 @@ export const uploadService = {
   ): Promise<string[]> {
     const validFiles = files.filter((f) => {
       const isType = ['image/jpeg', 'image/png', 'image/webp'].includes(f.type);
-      const isSize = f.size <= 15 * 1024 * 1024;
+      const isSize = f.size <= 25 * 1024 * 1024;
       return isType && isSize;
     });
 
     if (validFiles.length === 0) {
-      throw new Error('No valid images to upload. Ensure files are JPEG, PNG, or WebP under 15MB.');
+      throw new Error('No valid images to upload. Ensure files are JPEG, PNG, or WebP under 25MB.');
     }
 
     const progressList: UploadProgress[] = validFiles.map((file) => ({

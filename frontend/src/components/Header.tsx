@@ -12,7 +12,7 @@ interface HeaderProps {
   onOpenInvite?: () => void;
   onOpenUpload?: () => void;
   onLogout?: () => void;
-  onOpenAuth?: () => void;
+  onOpenAuth?: (mode?: 'login' | 'register') => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -36,7 +36,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
             <div className="flex flex-col">
               <span className="text-base font-semibold tracking-tight text-white">
-                SendMyPics
+                SnapRoom
               </span>
               <span className="text-[11px] text-slate-400">
                 Event photo delivery
@@ -107,12 +107,32 @@ export const Header: React.FC<HeaderProps> = ({
               )}
             </div>
           ) : (
-            <button
-              onClick={onOpenAuth}
-              className="text-xs font-medium text-slate-300 hover:text-white transition-colors"
-            >
-              Sign in
-            </button>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/login"
+                onClick={(e) => {
+                  if (onOpenAuth) {
+                    e.preventDefault();
+                    onOpenAuth('login');
+                  }
+                }}
+                className="rounded-lg px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+              >
+                Sign in
+              </Link>
+              <Link
+                href="/register"
+                onClick={(e) => {
+                  if (onOpenAuth) {
+                    e.preventDefault();
+                    onOpenAuth('register');
+                  }
+                }}
+                className="rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+              >
+                Register
+              </Link>
+            </div>
           )}
         </div>
       </div>

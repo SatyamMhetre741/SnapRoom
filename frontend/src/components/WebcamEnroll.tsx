@@ -111,7 +111,16 @@ export const WebcamEnroll: React.FC<WebcamEnrollProps> = ({ inviteCode, onEnroll
       const response = await fetch(previewUrlRef.current);
       onEnrolled(await roomService.enrollFace(inviteCode, await response.blob()));
     } catch (error) {
-      setErrorMsg((error as Error).message || 'Face enrollment failed. Please try again.');
+      const status = (error as { status?: number })?.status;
+      let msg = (error as Error).message || '';
+      if (status === 401 || status === 403) {
+        msg = 'Please sign in to your account with your email and password to request access.';
+      } else if (status === 404) {
+        msg = 'This event room was not found. Please verify the invite link.';
+      } else if (!msg || msg.includes('Failed to fetch') || msg.includes('NetworkError') || status === 0) {
+        msg = 'Unable to reach the server. Please ensure the backend and AI service are running.';
+      }
+      setErrorMsg(msg);
     } finally {
       setIsSubmitting(false);
     }

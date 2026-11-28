@@ -32,11 +32,24 @@ export const authService = {
 
   getCurrentUser(): User | null {
     if (typeof window === 'undefined') return null;
+    const token = getAuthToken();
+    if (!token) {
+      // If there is no active JWT token, any cached user profile is invalid/stale
+      localStorage.removeItem(USER_STORAGE_KEY);
+      return null;
+    }
     const stored = localStorage.getItem(USER_STORAGE_KEY);
     if (!stored) return null;
     try {
-      return JSON.parse(stored);
+      const user = JSON.parse(stored) as User;
+      // Filter out and purge any legacy mock guest objects
+      if (!user || !user.id || !user.email || user.id === 'guest-user-123') {
+        removeAuthToken();
+        return null;
+      }
+      return user;
     } catch {
+      removeAuthToken();
       return null;
     }
   },

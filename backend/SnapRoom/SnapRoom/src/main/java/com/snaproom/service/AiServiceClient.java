@@ -11,6 +11,7 @@ import org.springframework.web.client.RestClient;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 @Slf4j
 @Service
@@ -22,34 +23,36 @@ public class AiServiceClient {
     public record FaceDetail(
             float confidence,
             List<Integer> bbox,
-            List<Float> embedding
-    ) {}
+            List<Float> embedding) {
+    }
 
     public record FaceExtractionResponse(
             @JsonProperty("face_count") int faceCount,
-            List<FaceDetail> faces
-    ) {}
+            List<FaceDetail> faces) {
+    }
 
     /**
-     * Sends image bytes to the FastAPI /extract-faces endpoint using RestClient.
-     * Uses a custom ByteArrayResource overriding getFilename() to satisfy FastAPI UploadFile.
+     * Sends image bytes to the internal FastAPI endpoint as a multipart file
+     * upload. The FastAPI /extract-faces endpoint expects a form field named
+     * "file" containing the image.
      */
     public List<FaceDetail> extractFaces(byte[] imageBytes, String fileName) {
         if (imageBytes == null || imageBytes.length == 0) {
             return Collections.emptyList();
         }
 
-        ByteArrayResource resource = new ByteArrayResource(imageBytes) {
-            @Override
-            public String getFilename() {
-                return (fileName != null && !fileName.isBlank()) ? fileName : "image.jpg";
-            }
-        };
-
-        MultipartBodyBuilder bodyBuilder = new MultipartBodyBuilder();
-        bodyBuilder.part("file", resource, MediaType.APPLICATION_OCTET_STREAM);
+        String safeName = sanitizeFilename(fileName);
+        MediaType mediaType = mediaTypeFor(safeName);
 
         try {
+            MultipartBodyBuilder bodyBuilder = new MultipartBodyBuilder();
+            bodyBuilder.part("file", new ByteArrayResource(imageBytes) {
+                @Override
+                public String getFilename() {
+                    return safeName;
+                }
+            }).contentType(mediaType);
+
             FaceExtractionResponse response = restClient.post()
                     .uri("/extract-faces")
                     .contentType(MediaType.MULTIPART_FORM_DATA)
@@ -66,5 +69,23 @@ public class AiServiceClient {
         }
 
         return Collections.emptyList();
+    }
+
+    private MediaType mediaTypeFor(String fileName) {
+        String lowerName = fileName.toLowerCase(Locale.ROOT);
+        if (lowerName.endsWith(".png")) {
+            return MediaType.IMAGE_PNG;
+        }
+        if (lowerName.endsWith(".webp")) {
+            return MediaType.parseMediaType("image/webp");
+        }
+        return MediaType.IMAGE_JPEG;
+    }
+
+    private String sanitizeFilename(String fileName) {
+        if (fileName == null || fileName.isBlank()) {
+            return "image.jpg";
+        }
+        return fileName.replaceAll("[\\r\\n\\\"]", "_");
     }
 }

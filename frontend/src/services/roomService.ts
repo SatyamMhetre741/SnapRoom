@@ -13,11 +13,23 @@ export const roomService = {
    * Creates a new room. Current user becomes LEADER.
    * POST /api/rooms
    */
-  async createRoom(name: string): Promise<Room> {
-    return await apiRequest<Room>('/rooms', {
+  async createRoom(name: string, userId?: string): Promise<Room> {
+    const room = await apiRequest<Room>('/rooms', {
         method: 'POST',
         body: JSON.stringify({ name }),
     });
+    if (room && room.id) {
+      saveLocalRoom(room, userId);
+    }
+    return room;
+  },
+
+  /**
+   * Retrieves all active unexpired rooms for the authenticated user from the database.
+   * GET /api/rooms
+   */
+  async getMyRooms(): Promise<Room[]> {
+    return apiRequest<Room[]>('/rooms');
   },
 
   /**
@@ -119,14 +131,39 @@ export const roomService = {
   getAllLocalRooms,
 };
 
-function getAllLocalRooms(): Room[] {
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getAllLocalRooms(userId?: string): Room[] {
   if (typeof window === 'undefined') return [];
   const stored = localStorage.getItem('snaproom_local_rooms');
   if (!stored) return [];
   try {
-    return JSON.parse(stored);
+    const list: (Room & { ownerId?: string })[] = JSON.parse(stored);
+    if (!Array.isArray(list)) return [];
+    // Only accept real rooms with valid UUID IDs; purge legacy dev mock rooms (e.g. room_12nnkti)
+    const valid = list.filter((r) => r && r.id && UUID_REGEX.test(r.id));
+    if (valid.length !== list.length) {
+      localStorage.setItem('snaproom_local_rooms', JSON.stringify(valid));
+    }
+    if (userId) {
+      return valid.filter((r) => !r.ownerId || r.ownerId === userId || r.leaderId === userId);
+    }
+    return [];
   } catch {
     return [];
+  }
+}
+
+function saveLocalRoom(room: Room, userId?: string): void {
+  if (typeof window === 'undefined') return;
+  if (!room || !room.id || !UUID_REGEX.test(room.id)) return;
+  try {
+    const existing = getAllLocalRooms(userId);
+    const filtered = existing.filter((r) => r.id !== room.id);
+    const updated = [{ ...room, ownerId: userId }, ...filtered].slice(0, 6);
+    localStorage.setItem('snaproom_local_rooms', JSON.stringify(updated));
+  } catch {
+    // ignore
   }
 }
 

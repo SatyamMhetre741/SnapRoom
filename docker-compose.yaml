@@ -30,8 +30,9 @@ services:
       INSIGHTFACE_MODEL: ${INSIGHTFACE_MODEL:-buffalo_l}
       EXECUTION_PROVIDER: ${EXECUTION_PROVIDER:-CPUExecutionProvider}
       DET_THRESH: ${DET_THRESH:-0.5}
-    command: uvicorn main:app --host 0.0.0.0 --port 8001
+    command: uvicorn main:app --host 0.0.0.0 --port 8001 --reload
     volumes:
+      - ./ai-services:/app
       - insightface_cache:/root/.insightface
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8001/health"]

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Camera,
@@ -13,26 +13,47 @@ import {
 } from 'lucide-react';
 import { Header } from '../components/Header';
 import { AuthModal } from '../components/AuthModal';
-import { authService } from '../services/authService';
+import { useAuth } from '../context/AuthContext';
 import { roomService } from '../services/roomService';
-import { useIsMounted } from '../hooks/useIsMounted';
-import { User } from '../types';
+import { Room } from '../types';
 
 export default function HomePage() {
   const router = useRouter();
-  const isMounted = useIsMounted();
+  const { user, logout } = useAuth();
+  const [dbRooms, setDbRooms] = useState<Room[]>([]);
+  const userId = user?.id;
 
-  const [localUser, setLocalUser] = useState<User | null>(null);
-  const user = localUser || (isMounted ? authService.getCurrentUser() : null);
-  const recentRooms = isMounted ? roomService.getAllLocalRooms() : [];
+  useEffect(() => {
+    if (!userId) return;
+    let cancelled = false;
+    roomService.getMyRooms()
+      .then((rooms) => {
+        if (!cancelled && Array.isArray(rooms)) {
+          setDbRooms(rooms);
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not fetch rooms from server:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // The database is authoritative. Do not merge locally cached rooms here:
+  // after a database reset or room expiry, a cached UUID can lead the user to
+  // a room that no longer exists and produce a misleading "Room not found".
+  const recentRooms = dbRooms;
 
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authNextPath, setAuthNextPath] = useState<string | null>(null);
 
   // Room Creation state
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [createRoomError, setCreateRoomError] = useState<string | null>(null);
 
   // Join Room with Code
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -43,17 +64,27 @@ export default function HomePage() {
 
     if (!user) {
       setAuthNextPath(null);
+      setAuthMode('login');
       setShowAuthModal(true);
       return;
     }
 
     setIsCreatingRoom(true);
+    setCreateRoomError(null);
+
     try {
-      const room = await roomService.createRoom(newRoomName.trim());
+      const room = await roomService.createRoom(newRoomName.trim(), user.id);
       setShowCreateModal(false);
+      setNewRoomName('');
       router.push(`/rooms/${room.id}`);
     } catch (err: unknown) {
-      alert(`Could not create room: ${(err as Error).message || 'Please try again.'}`);
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        setCreateRoomError('Your session has expired. Please sign in again to create a room.');
+        logout();
+      } else {
+        setCreateRoomError((err as Error).message || 'Unable to create room. Please try again.');
+      }
     } finally {
       setIsCreatingRoom(false);
     }
@@ -63,22 +94,24 @@ export default function HomePage() {
     e.preventDefault();
     const clean = joinCodeInput.trim();
     if (!clean) return;
-    if (!user) {
-      setAuthNextPath(`/rooms/${clean}/join`);
-      setShowAuthModal(true);
-      return;
-    }
-    router.push(`/rooms/${clean}/join`);
+    router.push(`/rooms/${encodeURIComponent(clean)}/join`);
   };
 
   const handleLogout = () => {
-    authService.logout();
-    setLocalUser(null);
+    logout();
+    setDbRooms([]);
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0b0c0e] text-slate-100">
-      <Header user={user} onLogout={handleLogout} onOpenAuth={() => setShowAuthModal(true)} />
+      <Header
+        user={user}
+        onLogout={handleLogout}
+        onOpenAuth={(mode) => {
+          setAuthMode(mode || 'login');
+          setShowAuthModal(true);
+        }}
+      />
 
       <main className="flex-1">
         {/* Editorial Split Hero */}
@@ -167,7 +200,15 @@ export default function HomePage() {
                       Create an event room, bulk-upload your camera files, and print or share your room QR code for attendees.
                     </p>
                     <button
-                      onClick={() => setShowCreateModal(true)}
+                      onClick={() => {
+                        if (!user) {
+                          setAuthMode('login');
+                          setShowAuthModal(true);
+                        } else {
+                          setCreateRoomError(null);
+                          setShowCreateModal(true);
+                        }
+                      }}
                       className="mt-4 w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#ff4d2d] py-2.5 px-4 text-xs font-medium text-white hover:bg-[#e03e1e] transition-colors"
                     >
                       <Plus className="h-4 w-4" />
@@ -180,8 +221,8 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* Recent Rooms (if present locally) */}
-        {recentRooms.length > 0 && (
+        {/* Recent Rooms (only for authenticated user) */}
+        {user && recentRooms.length > 0 && (
           <section className="py-8 border-b border-white/[0.08] bg-[#101319]">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
               <h3 className="text-xs font-medium text-slate-400 mb-3">
@@ -195,11 +236,19 @@ export default function HomePage() {
                     className="p-3.5 rounded-xl bg-[#14171d] border border-white/[0.08] hover:border-white/20 cursor-pointer transition-colors flex items-center justify-between group"
                   >
                     <div>
-                      <h4 className="text-sm font-medium text-white group-hover:text-[#ff7054] transition-colors">
-                        {room.name}
-                      </h4>
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-sm font-medium text-white group-hover:text-[#ff7054] transition-colors">
+                          {room.name}
+                        </h4>
+                        {room.userRole === 'LEADER' ? (
+                          <span className="text-[10px] font-medium bg-[#ff4d2d]/20 text-[#ff7054] px-1.5 py-0.5 rounded">Host</span>
+                        ) : (
+                          <span className="text-[10px] font-medium bg-white/10 text-slate-300 px-1.5 py-0.5 rounded">Guest</span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-400 font-mono mt-0.5">
                         Code: {room.inviteCode}
+                        {typeof room.photoCount === 'number' && ` · ${room.photoCount} photo${room.photoCount === 1 ? '' : 's'}`}
                       </p>
                     </div>
                     <ArrowRight className="h-4 w-4 text-slate-500 group-hover:text-white transition-colors" />
@@ -269,7 +318,7 @@ export default function HomePage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-slate-300">
             <Camera className="h-4 w-4" />
-            <span className="font-medium">SendMyPics</span>
+            <span className="font-medium">SnapRoom</span>
             <span className="text-slate-500">— Event photo distribution</span>
           </div>
           <div className="text-slate-400">
@@ -286,6 +335,13 @@ export default function HomePage() {
             <p className="text-xs text-slate-400 mt-1">
               Give your event a clear title that guests will recognize on their phones.
             </p>
+
+            {createRoomError && (
+              <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-start gap-2">
+                <ShieldCheck className="h-4 w-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                <span>{createRoomError}</span>
+              </div>
+            )}
 
             <form onSubmit={handleCreateRoom} className="mt-5 space-y-4">
               <div>
@@ -328,8 +384,8 @@ export default function HomePage() {
       {/* Auth Modal */}
       {showAuthModal && (
         <AuthModal
-          onSuccess={(loggedInUser) => {
-            setLocalUser(loggedInUser);
+          initialMode={authMode}
+          onSuccess={() => {
             setShowAuthModal(false);
             if (authNextPath) {
               router.push(authNextPath);

@@ -58,6 +58,19 @@ def test_extract_faces_missing_file(client):
     assert response.status_code == 422
 
 
+def test_extract_faces_raw_success(client):
+    """The internal raw-byte endpoint accepts the backend's service request."""
+    with patch("main.extract_embeddings_from_bytes", return_value=[]):
+        response = client.post(
+            "/extract-faces/raw",
+            content=b"valid_image_bytes",
+            headers={"content-type": "image/jpeg"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"face_count": 0, "faces": []}
+
+
 def test_extract_faces_empty_file(client):
     """Test POST /extract-faces with a 0-byte file returns 400 Bad Request."""
     empty_file = io.BytesIO(b"")

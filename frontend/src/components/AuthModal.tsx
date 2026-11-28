@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import { X, Lock, Mail, User as UserIcon } from 'lucide-react';
-import { authService } from '../services/authService';
+import { useAuth } from '../context/AuthContext';
 import { User } from '../types';
 
 interface AuthModalProps {
@@ -16,6 +16,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   initialMode = 'login',
 }) => {
+  const { login, register } = useAuth();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -30,10 +31,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     try {
       if (mode === 'login') {
-        const res = await authService.login(email, password);
+        const res = await login(email, password);
         onSuccess(res.user);
       } else {
-        const res = await authService.register(email, displayName, password);
+        const res = await register(email, displayName, password);
         onSuccess(res.user);
       }
     } catch (err: unknown) {
@@ -56,7 +57,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="mb-5 text-left">
           <h3 className="text-lg font-semibold text-white tracking-tight">
             {mode === 'login'
-              ? 'Sign in to SendMyPics'
+              ? 'Sign in to SnapRoom'
               : mode === 'register'
               ? 'Create host account'
               : 'Create your account'}

@@ -44,6 +44,20 @@ public class RoomController {
     }
 
     /**
+     * GET /api/rooms: Returns all active unexpired rooms for the authenticated user.
+     */
+    @GetMapping
+    public ResponseEntity<List<RoomResponse>> getMyRooms(
+            @AuthenticationPrincipal UserPrincipal principal
+    ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        List<RoomResponse> rooms = roomService.getUserRooms(principal.getId());
+        return ResponseEntity.ok(rooms);
+    }
+
+    /**
      * GET /api/rooms/{roomId}: Returns room details, member and photo counts, and current user role.
      */
     @GetMapping("/{roomId}")

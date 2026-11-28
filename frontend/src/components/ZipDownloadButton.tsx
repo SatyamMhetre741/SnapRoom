@@ -39,7 +39,7 @@ export const ZipDownloadButton: React.FC<ZipDownloadButtonProps> = ({
       const link = document.createElement('a');
       link.href = downloadUrl;
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      link.download = `SendMyPics_${timestamp}.zip`;
+      link.download = `SnapRoom_${timestamp}.zip`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);

@@ -16,6 +16,7 @@ export interface Room {
   name: string;
   leaderId: string;
   createdAt?: string;
+  expiresAt?: string;
   memberCount?: number;
   photoCount?: number;
   userRole?: RoomRole;

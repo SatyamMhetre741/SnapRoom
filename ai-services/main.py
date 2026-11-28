@@ -9,7 +9,7 @@ try:
 except ImportError:
     pass
 
-from fastapi import FastAPI, File, UploadFile, HTTPException, status
+from fastapi import FastAPI, File, Request, UploadFile, HTTPException, status
 from pydantic import BaseModel, Field
 
 from pipeline import (
@@ -77,6 +77,7 @@ def root():
         "endpoints": {
             "health": "/health",
             "extract_faces": "/extract-faces",
+            "extract_faces_raw": "/extract-faces/raw",
             "docs": "/docs",
         },
     }
@@ -115,6 +116,43 @@ async def extract_faces(file: UploadFile = File(..., description="Image file (JP
             detail="Failed to read uploaded file",
         )
 
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid image file: file is empty",
+        )
+
+    return extract_faces_from_bytes(image_bytes)
+
+
+@app.post(
+    "/extract-faces/raw",
+    response_model=FaceExtractionResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["Face Extraction"],
+    summary="Detect faces from a raw image request body",
+)
+async def extract_faces_raw(request: Request):
+    """
+    Internal service-to-service variant of /extract-faces.
+
+    The backend already has the image bytes, so this endpoint avoids adding a
+    second multipart parser/boundary layer between Spring and FastAPI.
+    """
+    try:
+        image_bytes = await request.body()
+    except Exception as e:
+        logger.error("Failed to read raw image request: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Failed to read uploaded file",
+        )
+
+    return extract_faces_from_bytes(image_bytes)
+
+
+def extract_faces_from_bytes(image_bytes: bytes):
+    """Validate image bytes, run inference, and build the shared response."""
     if not image_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

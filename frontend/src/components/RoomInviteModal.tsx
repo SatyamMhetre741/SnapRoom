@@ -22,7 +22,7 @@ export const RoomInviteModal: React.FC<RoomInviteModalProps> = ({
 
   const joinUrl = isMounted
     ? `${window.location.origin}/rooms/${inviteCode}/join`
-    : `https://sendmypics.app/rooms/${inviteCode}/join`;
+    : `https://snaproom.app/rooms/${inviteCode}/join`;
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(joinUrl);
