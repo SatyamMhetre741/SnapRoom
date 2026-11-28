@@ -26,7 +26,7 @@ The AI Service acts as an internal, stateless helper service called exclusively 
                  │                                                   │
 ┌────────────────┴────────────────┐                                  │
 │  PostgreSQL 16 + pgvector (<=>) │                                  │
-│  1 - (embedding <=> :probeVector) >= 0.50                          │
+│  1 - (embedding <=> :probeVector) >= 0.40                          │
 └─────────────────────────────────┘                                  │
 ```
 
@@ -130,7 +130,7 @@ During photo processing, Spring Boot's `@Async photoTaskExecutor` parses each 51
 ```sql
 SELECT rm.* FROM room_members rm
 WHERE rm.room_id = :roomId
-  AND (1 - (rm.embedding <=> CAST(:probeVector AS vector))) >= 0.50
+  AND (1 - (rm.embedding <=> CAST(:probeVector AS vector))) >= 0.40
 ORDER BY (1 - (rm.embedding <=> CAST(:probeVector AS vector))) DESC;
 ```
 

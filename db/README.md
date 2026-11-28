@@ -6,7 +6,7 @@ PostgreSQL is the authoritative system of record for SnapRoom, serving both as t
 
 ---
 
-## 📁 Directory Structure
+## Directory Structure
 
 ```
 db/
@@ -21,7 +21,7 @@ db/
 
 ---
 
-## 🗄️ Relational Schema & Tables
+## Relational Schema & Tables
 
 All public identifiers use UUIDv4 (`gen_random_uuid()`). The database consists of 11 core tables structured around the room security boundary:
 
@@ -41,7 +41,7 @@ All public identifiers use UUIDv4 (`gen_random_uuid()`). The database consists o
 
 ---
 
-## 📐 Room Security Boundary & Referential Integrity
+## Room Security Boundary & Referential Integrity
 
 The room is the primary security boundary. To prevent accidental cross-room data leaks, `photo_user_matches` enforces composite foreign keys:
 ```sql
@@ -54,7 +54,7 @@ This guarantees that a match cannot reference a photo from another room, nor can
 
 ---
 
-## 🧠 pgvector Cosine Search
+## pgvector Cosine Search
 
 InsightFace `buffalo_l` outputs 512-dimensional L2-normalized float vectors.
 Cosine similarity between two normalized vectors $u$ and $v$ corresponds to:
@@ -83,7 +83,7 @@ USING hnsw (embedding vector_cosine_ops);
 
 ---
 
-## ⚙️ Durable Job Queue & Lease Management
+## Durable Job Queue & Lease Management
 
 1. **Atomic Batch Finalization**:
    When the client finalizes an upload batch, a single transaction updates the batch to `PROCESSING`, moves uploaded photos to `QUEUED`, and inserts `photo_processing_jobs` rows.
@@ -101,7 +101,7 @@ USING hnsw (embedding vector_cosine_ops);
 
 ---
 
-## 🔒 Biometric Privacy & Data Retention
+## Biometric Privacy & Data Retention
 
 - **Separation of Concerns**: Biometric vectors are kept in `room_member_embeddings` separate from `room_members`. A user's facial vector can be purged without destroying their membership history or attendance records.
 - **Immediate Discard**: Raw enrollment selfies sent to `/enroll` are evaluated in-memory and discarded immediately after vector extraction. Raw image bytes are never persisted in the database.
@@ -114,7 +114,7 @@ USING hnsw (embedding vector_cosine_ops);
 
 ---
 
-## 🚀 Running Migrations
+## Running Migrations
 
 ### With Docker Compose
 The `db/init.sql` script can be mounted into PostgreSQL's container initialization directory:
