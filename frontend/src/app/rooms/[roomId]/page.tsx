@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
   Share2,
@@ -10,6 +10,10 @@ import {
   AlertCircle,
   Clock,
   LogIn,
+  UserCheck,
+  RefreshCw,
+  Check,
+  X,
 } from 'lucide-react';
 import { Header } from '../../../components/Header';
 import { AuthModal } from '../../../components/AuthModal';
@@ -38,6 +42,10 @@ function RoomWorkspaceContent() {
   const [roomError, setRoomError] = useState<{ status: number; message: string } | null>(null);
   const [userRole, setUserRole] = useState<RoomRole>('MEMBER');
   const [joinRequests, setJoinRequests] = useState<MemberRequest[]>([]);
+  const [isRefreshingRequests, setIsRefreshingRequests] = useState(false);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [updatingMemberId, setUpdatingMemberId] = useState<string | null>(null);
+  const requestsSectionRef = useRef<HTMLElement | null>(null);
 
   // Modals
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -88,25 +96,89 @@ function RoomWorkspaceContent() {
     };
   }, [roomId, router, currentUser, reloadTrigger]);
 
-  useEffect(() => {
-    if (room?.userRole === 'LEADER') {
-      roomService.getJoinRequests(roomId).then(setJoinRequests).catch(() => setJoinRequests([]));
+  const leaderRoomId = room?.userRole === 'LEADER' ? room.id : null;
+
+  const fetchJoinRequests = useCallback(async (targetRoomId: string, showSpinner = false) => {
+    if (showSpinner) {
+      setIsRefreshingRequests(true);
     }
-  }, [room, roomId]);
+    try {
+      const requests = await roomService.getJoinRequests(targetRoomId);
+      setJoinRequests(requests);
+      setRequestsError(null);
+    } catch (err: unknown) {
+      setRequestsError((err as Error).message || 'Unable to load guest access requests.');
+    } finally {
+      if (showSpinner) {
+        setIsRefreshingRequests(false);
+      }
+    }
+  }, []);
+
+  // Poll pending join requests for the host so newly submitted selfie requests appear automatically.
+  useEffect(() => {
+    if (!leaderRoomId) {
+      return;
+    }
+
+    const initialFetch = setTimeout(() => {
+      void fetchJoinRequests(leaderRoomId, true);
+    }, 0);
+
+    const intervalId = setInterval(() => {
+      void fetchJoinRequests(leaderRoomId);
+    }, 4000);
+
+    const handleFocusOrVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchJoinRequests(leaderRoomId);
+      }
+    };
+
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
+
+    return () => {
+      clearTimeout(initialFetch);
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
+    };
+  }, [leaderRoomId, fetchJoinRequests]);
+
+  // If a guest is waiting on the 403 pending approval screen, poll periodically so approval unlocks automatically.
+  useEffect(() => {
+    if (!roomId || roomError?.status !== 403 || !currentUser) {
+      return;
+    }
+
+    const intervalId = setInterval(() => {
+      setReloadTrigger((k) => k + 1);
+    }, 5000);
+
+    return () => clearInterval(intervalId);
+  }, [roomId, roomError?.status, currentUser]);
 
   const updateRequest = async (memberId: string, approve: boolean) => {
+    const targetRoomId = room?.id || roomId;
+    setUpdatingMemberId(memberId);
+    setRequestsError(null);
     try {
-      if (approve) await roomService.approveJoinRequest(roomId, memberId);
-      else await roomService.rejectJoinRequest(roomId, memberId);
+      if (approve) await roomService.approveJoinRequest(targetRoomId, memberId);
+      else await roomService.rejectJoinRequest(targetRoomId, memberId);
       setJoinRequests((requests) => requests.filter((request) => request.memberId !== memberId));
+      roomService.getRoom(targetRoomId).then((data) => setRoom(data)).catch(() => undefined);
     } catch (err: unknown) {
-      alert((err as Error).message || 'Failed to update request.');
+      setRequestsError((err as Error).message || 'Failed to update access request.');
+    } finally {
+      setUpdatingMemberId(null);
     }
   };
 
   const handleUploadSuccess = () => {
     setShowUploadModal(false);
-    roomService.getRoom(roomId).then((data) => setRoom(data)).catch(() => undefined);
+    const targetRoomId = room?.id || roomId;
+    roomService.getRoom(targetRoomId).then((data) => setRoom(data)).catch(() => undefined);
   };
 
   const handleLogout = () => {
@@ -114,6 +186,7 @@ function RoomWorkspaceContent() {
   };
 
   const isLeader = userRole === 'LEADER';
+  const activeRoomId = room?.id || roomId;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0b0c0e] text-slate-100">
@@ -174,6 +247,13 @@ function RoomWorkspaceContent() {
                       className="rounded-lg bg-[#1a1e27] border border-white/[0.1] px-4 py-2.5 text-xs font-medium text-slate-300 hover:bg-[#222834] transition-colors"
                     >
                       Return to home
+                    </button>
+                    <button
+                      onClick={() => setReloadTrigger((k) => k + 1)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1a1e27] border border-white/[0.1] px-4 py-2.5 text-xs font-medium text-slate-200 hover:bg-[#222834] transition-colors"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Check status</span>
                     </button>
                     <button
                       onClick={() => router.push(`/rooms/${roomId}/join`)}
@@ -248,6 +328,32 @@ function RoomWorkspaceContent() {
 
                   {/* Right Column: Actions */}
                   <div className="flex flex-wrap items-center gap-2.5">
+                    {isLeader && (
+                      <button
+                        onClick={() => {
+                          if (room?.id) {
+                            void fetchJoinRequests(room.id, true);
+                          }
+                          requestsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${joinRequests.length > 0
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                          : 'border-white/[0.1] bg-[#14171d] text-slate-200 hover:bg-[#1a1e27]'
+                          }`}
+                      >
+                        <UserCheck className={`h-3.5 w-3.5 ${joinRequests.length > 0 ? 'text-amber-400' : 'text-slate-400'}`} />
+                        <span>Access requests</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-mono ${joinRequests.length > 0
+                            ? 'bg-amber-500/25 text-amber-200'
+                            : 'bg-white/[0.08] text-slate-400'
+                            }`}
+                        >
+                          {joinRequests.length}
+                        </span>
+                      </button>
+                    )}
+
                     <button
                       onClick={() => setShowInviteModal(true)}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#14171d] px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#1a1e27] transition-colors"
@@ -270,47 +376,115 @@ function RoomWorkspaceContent() {
               </div>
             </section>
 
-            {/* Host Join Requests Bar */}
-            {isLeader && joinRequests.length > 0 && (
-              <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-                  <h2 className="text-sm font-semibold text-white">Join requests ({joinRequests.length})</h2>
-                  <div className="mt-3 space-y-2">
-                    {joinRequests.map((request) => (
-                      <div
-                        key={request.memberId}
-                        className="flex items-center justify-between gap-3 rounded-lg bg-black/20 p-3"
-                      >
-                        <div>
-                          <p className="text-sm text-slate-200">{request.displayName}</p>
-                          <p className="text-xs text-slate-500">{request.email}</p>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => void updateRequest(request.memberId, false)}
-                            className="rounded-md border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
-                          >
-                            Reject
-                          </button>
-                          <button
-                            onClick={() => void updateRequest(request.memberId, true)}
-                            className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs text-white hover:bg-emerald-500"
-                          >
-                            Approve
-                          </button>
-                        </div>
+            {/* Host Guest Access Requests Panel */}
+            {isLeader && (
+              <section ref={requestsSectionRef} className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
+                <div
+                  className={`rounded-xl border p-4 transition-colors ${joinRequests.length > 0
+                    ? 'border-amber-500/35 bg-amber-500/5'
+                    : 'border-white/[0.08] bg-[#101319]'
+                    }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <UserCheck
+                        className={`h-4 w-4 ${joinRequests.length > 0 ? 'text-amber-400' : 'text-slate-400'}`}
+                      />
+                      <div>
+                        <h2 className="text-sm font-semibold text-white">
+                          Guest access requests ({joinRequests.length})
+                        </h2>
+                        {joinRequests.length === 0 && !requestsError && (
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            No pending requests right now. Guests who request access via selfie will appear here for you to admit.
+                          </p>
+                        )}
                       </div>
-                    ))}
+                    </div>
+
+                    <button
+                      onClick={() => room?.id && void fetchJoinRequests(room.id, true)}
+                      disabled={isRefreshingRequests}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#14171d] px-3 py-1.5 text-xs text-slate-300 hover:bg-[#1a1e27] hover:text-white transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingRequests ? 'animate-spin' : ''}`} />
+                      <span>{isRefreshingRequests ? 'Checking...' : 'Refresh'}</span>
+                    </button>
                   </div>
+
+                  {requestsError && (
+                    <div className="mt-3 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                        <span>{requestsError}</span>
+                      </div>
+                      <button
+                        onClick={() => room?.id && void fetchJoinRequests(room.id, true)}
+                        className="text-xs font-medium text-white underline underline-offset-2"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+
+                  {joinRequests.length > 0 && (
+                    <div className="mt-3 space-y-2">
+                      {joinRequests.map((request) => {
+                        const isUpdating = updatingMemberId === request.memberId;
+                        return (
+                          <div
+                            key={request.memberId}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-black/25 p-3"
+                          >
+                            <div>
+                              <p className="text-sm font-medium text-slate-100">{request.displayName}</p>
+                              <p className="text-xs text-slate-400">
+                                {request.email}
+                                {request.enrolledAt && (
+                                  <span className="text-slate-500">
+                                    {' · '}Requested {new Date(request.enrolledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                onClick={() => void updateRequest(request.memberId, false)}
+                                disabled={isUpdating}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-white/15 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5 transition-colors disabled:opacity-50"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                                <span>Reject</span>
+                              </button>
+                              <button
+                                onClick={() => void updateRequest(request.memberId, true)}
+                                disabled={isUpdating}
+                                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors disabled:opacity-50"
+                              >
+                                {isUpdating ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="h-3.5 w-3.5" />
+                                )}
+                                <span>{isUpdating ? 'Saving...' : 'Admit'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </section>
             )}
 
             {/* Gallery Workspace */}
             <RoomGallery
-              roomId={roomId}
+              roomId={activeRoomId}
               isLeader={isLeader}
+              hasEnrolledFace={room.hasEnrolledFace}
               onOpenUpload={() => setShowUploadModal(true)}
+              onEnrollSelfie={() => router.push(`/rooms/${encodeURIComponent(room.inviteCode)}/join`)}
             />
           </>
         )}
@@ -319,7 +493,7 @@ function RoomWorkspaceContent() {
       {/* Upload Photos Modal */}
       {showUploadModal && (
         <PhotoUploader
-          roomId={roomId}
+          roomId={activeRoomId}
           onUploadSuccess={handleUploadSuccess}
           onClose={() => setShowUploadModal(false)}
         />

@@ -10,6 +10,8 @@ import org.springframework.web.client.RestClient;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -28,7 +30,7 @@ class AiServiceClientTest {
     }
 
     @Test
-    @DisplayName("extractFaces sends raw image bytes and parses response")
+    @DisplayName("extractFaces sends multipart file upload and parses response")
     void testExtractFacesSuccess() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://localhost:8001");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -47,10 +49,10 @@ class AiServiceClientTest {
                 }
                 """;
 
-        server.expect(requestTo("http://localhost:8001/extract-faces/raw"))
+        server.expect(requestTo("http://localhost:8001/extract-faces"))
                 .andExpect(method(HttpMethod.POST))
-                .andExpect(header("Content-Type", "image/jpeg"))
-                .andExpect(content().bytes(new byte[]{1, 2, 3, 4}))
+                .andExpect(header("Content-Type", startsWith("multipart/form-data")))
+                .andExpect(content().string(containsString("name=\"file\"; filename=\"selfie.jpg\"")))
                 .andRespond(withSuccess(mockResponseBody, MediaType.APPLICATION_JSON));
 
         AiServiceClient client = new AiServiceClient(restClient);

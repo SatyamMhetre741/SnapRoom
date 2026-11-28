@@ -166,6 +166,18 @@ public class RoomService {
 
         RoomMember savedMember = roomMemberRepository.save(member);
 
+        if (isLeader && savedMember.getEmbedding() != null && TransactionSynchronizationManager.isSynchronizationActive()) {
+            UUID roomId = room.getId();
+            UUID leaderUserId = user.getId();
+            float[] embeddingCopy = Arrays.copyOf(savedMember.getEmbedding(), savedMember.getEmbedding().length);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    photoRoutingService.matchMemberAgainstCompletedPhotosAsync(roomId, leaderUserId, embeddingCopy);
+                }
+            });
+        }
+
         return new EnrollmentResponse(
                 savedMember.getId(),
                 room.getId(),
@@ -176,10 +188,10 @@ public class RoomService {
 
     @Transactional(readOnly = true)
     public List<MemberRequestResponse> getJoinRequests(UUID roomId, UUID requestingUserId) {
-        Room room = roomRepository.findById(roomId)
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         requireLeader(room, requestingUserId);
-        return roomMemberRepository.findByRoomIdAndApprovalStatus(roomId, "PENDING").stream()
+        return roomMemberRepository.findByRoomIdAndApprovalStatusWithUser(roomId, "PENDING").stream()
                 .map(member -> new MemberRequestResponse(
                         member.getId(),
                         member.getUser().getId(),
@@ -192,7 +204,7 @@ public class RoomService {
 
     @Transactional
     public void updateJoinRequest(UUID roomId, UUID memberId, UUID requestingUserId, boolean approve) {
-        Room room = roomRepository.findById(roomId)
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         requireLeader(room, requestingUserId);
         RoomMember member = roomMemberRepository.findById(memberId)
@@ -202,6 +214,17 @@ public class RoomService {
         }
         member.setApprovalStatus(approve ? "APPROVED" : "REJECTED");
         roomMemberRepository.save(member);
+
+        if (approve && member.getEmbedding() != null && TransactionSynchronizationManager.isSynchronizationActive()) {
+            UUID approvedUserId = member.getUser().getId();
+            float[] embedding = Arrays.copyOf(member.getEmbedding(), member.getEmbedding().length);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    photoRoutingService.matchMemberAgainstCompletedPhotosAsync(roomId, approvedUserId, embedding);
+                }
+            });
+        }
     }
 
     public PresignUploadResponse createPresignedUploadUrl(UUID roomId, PresignUploadRequest request,
@@ -302,24 +325,57 @@ public class RoomService {
         validateRoomNotExpired(room);
         requireMember(room, userId);
 
+        Map<UUID, Float> matchedScores = new HashMap<>();
         List<PhotoUserMatch> matches = photoUserMatchRepository.findByRoomIdAndUserIdOrderByCreatedAtDesc(roomId,
                 userId);
+        for (PhotoUserMatch match : matches) {
+            if (match.getSimilarityScore() >= PhotoRoutingService.SIMILARITY_THRESHOLD) {
+                matchedScores.merge(match.getPhoto().getId(), match.getSimilarityScore(), Math::max);
+            }
+        }
 
-        return matches.stream().map(match -> {
-            Photo photo = match.getPhoto();
-            String presignedUrl = storageService.generatePresignedGetUrl(photo.getObjectKey(), Duration.ofHours(1));
+        float[] userEmbedding = userId != null
+                ? roomMemberRepository.findByRoomIdAndUserId(roomId, userId)
+                        .map(RoomMember::getEmbedding)
+                        .orElse(null)
+                : null;
+        if (userEmbedding != null && userEmbedding.length > 0) {
+            String probeVector = PhotoRoutingService.toVectorLiteral(userEmbedding);
+            List<PhotoFaceSimilarityProjection> faceScores =
+                    photoRepository.findBestFaceSimilaritiesInRoom(roomId, probeVector);
+            if (faceScores != null) {
+                for (PhotoFaceSimilarityProjection row : faceScores) {
+                    if (row.getSimilarityScore() != null
+                            && row.getSimilarityScore() >= PhotoRoutingService.SIMILARITY_THRESHOLD) {
+                        matchedScores.merge(row.getPhotoId(), row.getSimilarityScore(), Math::max);
+                    }
+                }
+            }
+        }
 
-            return new PhotoItemResponse(
-                    photo.getId(),
-                    photo.getRoom().getId(),
-                    photo.getUploader() != null ? photo.getUploader().getId() : null,
-                    photo.getObjectKey(),
-                    photo.getFileName(),
-                    photo.getStatus(),
-                    presignedUrl,
-                    match.getSimilarityScore(),
-                    photo.getCreatedAt());
-        }).toList();
+        if (matchedScores.isEmpty()) {
+            return List.of();
+        }
+
+        List<Photo> photos = photoRepository.findByRoomIdOrderByCreatedAtDesc(roomId);
+        return photos.stream()
+                .filter(photo -> matchedScores.containsKey(photo.getId()))
+                .map(photo -> {
+                    String presignedUrl = storageService.generatePresignedGetUrl(
+                            photo.getObjectKey(), Duration.ofHours(1));
+
+                    return new PhotoItemResponse(
+                            photo.getId(),
+                            photo.getRoom().getId(),
+                            photo.getUploader() != null ? photo.getUploader().getId() : null,
+                            photo.getObjectKey(),
+                            photo.getFileName(),
+                            photo.getStatus(),
+                            presignedUrl,
+                            matchedScores.get(photo.getId()),
+                            photo.getCreatedAt());
+                })
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -330,9 +386,46 @@ public class RoomService {
         requireMember(room, userId);
 
         List<Photo> photos = photoRepository.findByRoomIdOrderByCreatedAtDesc(roomId);
+        float[] userEmbedding = userId != null
+                ? roomMemberRepository.findByRoomIdAndUserId(roomId, userId)
+                        .map(RoomMember::getEmbedding)
+                        .orElse(null)
+                : null;
+
+        Map<UUID, Float> matchScoresByPhoto = new HashMap<>();
+        if (userId != null) {
+            for (PhotoUserMatch match : photoUserMatchRepository.findByRoomIdAndUserIdOrderByCreatedAtDesc(roomId, userId)) {
+                matchScoresByPhoto.put(match.getPhoto().getId(), match.getSimilarityScore());
+            }
+        }
+
+        Map<UUID, Float> faceScoresByPhoto = new HashMap<>();
+        if (userEmbedding != null && userEmbedding.length > 0) {
+            String probeVector = PhotoRoutingService.toVectorLiteral(userEmbedding);
+            List<PhotoFaceSimilarityProjection> faceScores =
+                    photoRepository.findBestFaceSimilaritiesInRoom(roomId, probeVector);
+            if (faceScores != null) {
+                for (PhotoFaceSimilarityProjection row : faceScores) {
+                    faceScoresByPhoto.put(row.getPhotoId(), row.getSimilarityScore());
+                }
+            }
+
+            List<Photo> unindexedCompleted = photos.stream()
+                    .filter(p -> "COMPLETED".equals(p.getStatus()) && !p.isFacesIndexed())
+                    .toList();
+            if (!unindexedCompleted.isEmpty()) {
+                photoRoutingService.backfillPhotoFacesAsync(roomId, unindexedCompleted);
+            }
+        }
 
         return photos.stream().map(photo -> {
             String presignedUrl = storageService.generatePresignedGetUrl(photo.getObjectKey(), Duration.ofHours(1));
+            Float similarityScore = resolveUserPhotoSimilarity(
+                    photo,
+                    userEmbedding,
+                    faceScoresByPhoto,
+                    matchScoresByPhoto
+            );
 
             return new PhotoItemResponse(
                     photo.getId(),
@@ -342,76 +435,133 @@ public class RoomService {
                     photo.getFileName(),
                     photo.getStatus(),
                     presignedUrl,
-                    null,
+                    similarityScore,
                     photo.getCreatedAt());
         }).toList();
     }
 
+    private Float resolveUserPhotoSimilarity(
+            Photo photo,
+            float[] userEmbedding,
+            Map<UUID, Float> faceScoresByPhoto,
+            Map<UUID, Float> matchScoresByPhoto
+    ) {
+        if (faceScoresByPhoto.containsKey(photo.getId())) {
+            return faceScoresByPhoto.get(photo.getId());
+        }
+        if (matchScoresByPhoto.containsKey(photo.getId())) {
+            return matchScoresByPhoto.get(photo.getId());
+        }
+        if (userEmbedding != null && userEmbedding.length > 0
+                && "COMPLETED".equals(photo.getStatus())
+                && photo.isFacesIndexed()) {
+            return 0.0f;
+        }
+        return null;
+    }
+
     /**
-     * Streams S3 objects directly through a ZipOutputStream with
-     * Deflater.BEST_SPEED and 8KB buffer.
-     * Never loads archives in memory.
+     * Validates room access and resolves authorized photo items before streaming begins
+     * so authorization or missing-room errors return a normal JSON response with CORS headers.
      */
-    public void streamZipArchive(UUID roomId, List<DownloadItemDto> items, UUID requestingUserId,
-            OutputStream outputStream) throws IOException {
-        Room room = roomRepository.findById(roomId)
+    @Transactional(readOnly = true)
+    public List<DownloadItemDto> prepareZipDownload(UUID roomId, List<DownloadItemDto> items, UUID requestingUserId) {
+        Room room = roomRepository.findByIdWithLeader(roomId)
                 .orElseThrow(() -> new NoSuchElementException("Room not found: " + roomId));
         validateRoomNotExpired(room);
         requireMember(room, requestingUserId);
+
+        if (items == null || items.isEmpty()) {
+            throw new IllegalArgumentException("Select at least one photo to download.");
+        }
 
         Set<String> roomObjectKeys = photoRepository.findByRoomId(roomId).stream()
                 .map(Photo::getObjectKey)
                 .collect(Collectors.toSet());
 
-        try (ZipOutputStream zipOut = new ZipOutputStream(outputStream)) {
-            zipOut.setLevel(Deflater.BEST_SPEED);
-            byte[] buffer = new byte[8192];
-            Set<String> usedFileNames = new HashSet<>();
-
-            for (DownloadItemDto item : items) {
-                if (item.objectKey() == null || item.objectKey().isBlank())
-                    continue;
-                if (!roomObjectKeys.contains(item.objectKey())) {
-                    log.warn("Ignoring download request for object outside room {}: {}", roomId, item.objectKey());
-                    continue;
-                }
-
-                String baseName = item.fileName() != null && !item.fileName().isBlank()
-                        ? item.fileName()
-                        : item.objectKey().substring(item.objectKey().lastIndexOf('/') + 1);
-
-                // Prevent duplicate zip entry names
-                String entryName = baseName;
-                int counter = 1;
-                while (usedFileNames.contains(entryName)) {
-                    int dot = baseName.lastIndexOf('.');
-                    if (dot > 0) {
-                        entryName = baseName.substring(0, dot) + "_" + counter + baseName.substring(dot);
-                    } else {
-                        entryName = baseName + "_" + counter;
+        List<DownloadItemDto> validItems = items.stream()
+                .filter(item -> item != null && item.objectKey() != null && !item.objectKey().isBlank())
+                .filter(item -> {
+                    boolean belongs = roomObjectKeys.contains(item.objectKey());
+                    if (!belongs) {
+                        log.warn("Ignoring download request for object outside room {}: {}", roomId, item.objectKey());
                     }
-                    counter++;
+                    return belongs;
+                })
+                .toList();
+
+        if (validItems.isEmpty()) {
+            throw new IllegalArgumentException("None of the selected photos belong to this room.");
+        }
+
+        return validItems;
+    }
+
+    /**
+     * Streams pre-validated S3 objects directly through a ZipOutputStream with
+     * Deflater.BEST_SPEED and 8KB buffer without loading archives in memory.
+     */
+    public void writeZipArchive(List<DownloadItemDto> items, OutputStream outputStream) throws IOException {
+        ZipOutputStream zipOut = new ZipOutputStream(outputStream);
+        zipOut.setLevel(Deflater.BEST_SPEED);
+        byte[] buffer = new byte[8192];
+        Set<String> usedFileNames = new HashSet<>();
+
+        for (DownloadItemDto item : items) {
+            String baseName = item.fileName() != null && !item.fileName().isBlank()
+                    ? item.fileName()
+                    : item.objectKey().substring(item.objectKey().lastIndexOf('/') + 1);
+
+            String entryName = uniqueZipEntryName(baseName, usedFileNames);
+            boolean entryOpened = false;
+
+            try (ResponseInputStream<GetObjectResponse> s3Stream =
+                         storageService.getObjectInputStream(item.objectKey())) {
+                zipOut.putNextEntry(new ZipEntry(entryName));
+                entryOpened = true;
+
+                int bytesRead;
+                while ((bytesRead = s3Stream.read(buffer)) != -1) {
+                    zipOut.write(buffer, 0, bytesRead);
                 }
-                usedFileNames.add(entryName);
-
-                try {
-                    ResponseInputStream<GetObjectResponse> s3Stream = storageService
-                            .getObjectInputStream(item.objectKey());
-                    zipOut.putNextEntry(new ZipEntry(entryName));
-
-                    try (s3Stream) {
-                        int bytesRead;
-                        while ((bytesRead = s3Stream.read(buffer)) != -1) {
-                            zipOut.write(buffer, 0, bytesRead);
-                        }
+                zipOut.closeEntry();
+                entryOpened = false;
+                zipOut.flush();
+            } catch (Exception ex) {
+                log.warn("Could not include object {} in zip: {}", item.objectKey(), ex.getMessage());
+                if (entryOpened) {
+                    try {
+                        zipOut.closeEntry();
+                    } catch (IOException ignored) {
                     }
-                    zipOut.closeEntry();
-                } catch (Exception ex) {
-                    log.warn("Could not include object {} in zip: {}", item.objectKey(), ex.getMessage());
                 }
             }
-            zipOut.finish();
         }
+
+        zipOut.finish();
+        zipOut.flush();
+    }
+
+    public void streamZipArchive(UUID roomId, List<DownloadItemDto> items, UUID requestingUserId,
+            OutputStream outputStream) throws IOException {
+        List<DownloadItemDto> validItems = prepareZipDownload(roomId, items, requestingUserId);
+        writeZipArchive(validItems, outputStream);
+    }
+
+    private String uniqueZipEntryName(String baseName, Set<String> usedFileNames) {
+        String entryName = baseName;
+        int counter = 1;
+        while (usedFileNames.contains(entryName)) {
+            int dot = baseName.lastIndexOf('.');
+            if (dot > 0) {
+                entryName = baseName.substring(0, dot) + "_" + counter + baseName.substring(dot);
+            } else {
+                entryName = baseName + "_" + counter;
+            }
+            counter++;
+        }
+        usedFileNames.add(entryName);
+        return entryName;
     }
 
     /**
@@ -439,7 +589,7 @@ public class RoomService {
     private void requireLeader(Room room, UUID userId) {
         if (userId == null || !room.getLeader().getId().equals(userId)) {
             throw new org.springframework.security.access.AccessDeniedException(
-                    "Only the room leader can upload photos.");
+                    "Only the room leader can perform this action.");
         }
     }
 
@@ -459,16 +609,19 @@ public class RoomService {
 
         String userRole = "MEMBER";
         String membershipStatus = "NONE";
+        boolean hasEnrolledFace = false;
         if (currentUserId != null) {
+            Optional<RoomMember> member = roomMemberRepository.findByRoomIdAndUserId(room.getId(), currentUserId);
+            if (member.isPresent()) {
+                float[] emb = member.get().getEmbedding();
+                hasEnrolledFace = emb != null && emb.length > 0;
+            }
             if (room.getLeader().getId().equals(currentUserId)) {
                 userRole = "LEADER";
                 membershipStatus = "APPROVED";
-            } else {
-                Optional<RoomMember> member = roomMemberRepository.findByRoomIdAndUserId(room.getId(), currentUserId);
-                if (member.isPresent()) {
-                    userRole = member.get().getRole();
-                    membershipStatus = member.get().getApprovalStatus();
-                }
+            } else if (member.isPresent()) {
+                userRole = member.get().getRole();
+                membershipStatus = member.get().getApprovalStatus();
             }
         }
 
@@ -482,7 +635,8 @@ public class RoomService {
                 memberCount,
                 photoCount,
                 userRole,
-                membershipStatus);
+                membershipStatus,
+                hasEnrolledFace);
     }
 
     private String generateUniqueInviteCode() {

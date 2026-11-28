@@ -108,6 +108,9 @@ public class RoomController {
             @PathVariable UUID roomId,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
         return ResponseEntity.ok(roomService.getJoinRequests(roomId, principal.getId()));
     }
 
@@ -117,6 +120,9 @@ public class RoomController {
             @PathVariable UUID memberId,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
         roomService.updateJoinRequest(roomId, memberId, principal.getId(), true);
         return ResponseEntity.noContent().build();
     }
@@ -127,6 +133,9 @@ public class RoomController {
             @PathVariable UUID memberId,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
         roomService.updateJoinRequest(roomId, memberId, principal.getId(), false);
         return ResponseEntity.noContent().build();
     }
@@ -206,13 +215,18 @@ public class RoomController {
             @RequestBody DownloadZipRequest request,
             @AuthenticationPrincipal UserPrincipal principal
     ) {
+        if (principal == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+
         List<DownloadItemDto> items = (request != null && request.getItems() != null)
                 ? request.getItems()
                 : Collections.emptyList();
 
-        StreamingResponseBody responseBody = outputStream -> {
-            roomService.streamZipArchive(roomId, items, principal.getId(), outputStream);
-        };
+        List<DownloadItemDto> validatedItems = roomService.prepareZipDownload(roomId, items, principal.getId());
+
+        StreamingResponseBody responseBody = outputStream ->
+                roomService.writeZipArchive(validatedItems, outputStream);
 
         String filename = "snaproom-" + roomId + ".zip";
 

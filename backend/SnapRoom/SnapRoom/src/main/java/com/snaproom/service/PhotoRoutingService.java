@@ -2,6 +2,7 @@ package com.snaproom.service;
 
 import com.snaproom.entity.Photo;
 import com.snaproom.repository.MemberMatchProjection;
+import com.snaproom.repository.PhotoFaceSimilarityProjection;
 import com.snaproom.repository.PhotoRepository;
 import com.snaproom.repository.PhotoUserMatchRepository;
 import com.snaproom.repository.RoomMemberRepository;
@@ -12,7 +13,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -26,7 +29,8 @@ public class PhotoRoutingService {
     private final PhotoRepository photoRepository;
     private final PhotoUserMatchRepository photoUserMatchRepository;
 
-    private static final double SIMILARITY_THRESHOLD = 0.50;
+    public static final double SIMILARITY_THRESHOLD = 0.40;
+    private final Set<UUID> inFlightBackfills = ConcurrentHashMap.newKeySet();
 
     /**
      * Extracts a single 512-D face embedding from selfie bytes for room enrollment.
@@ -70,40 +74,9 @@ public class PhotoRoutingService {
                 photo.setStatus("PROCESSING");
                 photoRepository.save(photo);
 
-                byte[] imageBytes = storageService.getObjectAsBytes(photo.getObjectKey());
-                List<AiServiceClient.FaceDetail> faces = aiServiceClient.extractFaces(imageBytes, photo.getFileName());
+                extractIndexAndMatchPhoto(roomId, photo);
 
-                log.info("Photo {} (id: {}) has {} faces detected", photo.getFileName(), photo.getId(), faces.size());
-
-                for (AiServiceClient.FaceDetail face : faces) {
-                    List<Float> embedding = face.embedding();
-                    if (embedding == null || embedding.isEmpty()) {
-                        continue;
-                    }
-
-                    // Format as pgvector literal string: [0.0123,-0.0456,...]
-                    String vectorLiteral = "[" + embedding.stream()
-                            .map(Object::toString)
-                            .collect(Collectors.joining(",")) + "]";
-
-                    List<MemberMatchProjection> matches = roomMemberRepository.findMatchingMembersInRoom(
-                            roomId,
-                            vectorLiteral,
-                            SIMILARITY_THRESHOLD
-                    );
-
-                    for (MemberMatchProjection match : matches) {
-                        photoUserMatchRepository.upsertMatch(
-                                UUID.randomUUID(),
-                                photo.getId(),
-                                roomId,
-                                match.getUserId(),
-                                match.getSimilarityScore(),
-                                Instant.now()
-                        );
-                    }
-                }
-
+                photo.setFacesIndexed(true);
                 photo.setStatus("COMPLETED");
                 photoRepository.save(photo);
             } catch (Exception ex) {
@@ -114,5 +87,152 @@ public class PhotoRoutingService {
         }
 
         log.info("Completed async face routing for room {}", roomId);
+    }
+
+    /**
+     * Indexes face embeddings into photo_faces for already-completed legacy photos
+     * that were processed before per-photo similarity scoring was enabled.
+     */
+    @Async("photoTaskExecutor")
+    public void backfillPhotoFacesAsync(UUID roomId, List<Photo> unindexedPhotos) {
+        if (unindexedPhotos == null || unindexedPhotos.isEmpty()) {
+            return;
+        }
+        for (Photo photo : unindexedPhotos) {
+            if (!inFlightBackfills.add(photo.getId())) {
+                continue;
+            }
+            try {
+                extractIndexAndMatchPhoto(roomId, photo);
+                photoRepository.markFacesIndexed(photo.getId());
+            } catch (Exception ex) {
+                log.warn("Failed to backfill photo_faces for photo {} (id: {}): {}",
+                        photo.getFileName(), photo.getId(), ex.getMessage());
+            } finally {
+                inFlightBackfills.remove(photo.getId());
+            }
+        }
+    }
+
+    /**
+     * Matches a newly approved member's face embedding against photos that were
+     * already processed in the room before the member joined/was approved.
+     */
+    @Async("photoTaskExecutor")
+    public void matchMemberAgainstCompletedPhotosAsync(UUID roomId, UUID userId, float[] memberEmbedding) {
+        if (memberEmbedding == null || memberEmbedding.length == 0) {
+            return;
+        }
+        List<Photo> completedPhotos = photoRepository.findByRoomIdAndStatusOrderByCreatedAtDesc(roomId, "COMPLETED");
+        if (completedPhotos.isEmpty()) {
+            return;
+        }
+
+        log.info("Matching newly approved user {} against {} completed photos in room {}",
+                userId, completedPhotos.size(), roomId);
+
+        String probeVector = toVectorLiteral(memberEmbedding);
+        List<PhotoFaceSimilarityProjection> indexedScores =
+                photoRepository.findBestFaceSimilaritiesInRoom(roomId, probeVector);
+        for (PhotoFaceSimilarityProjection row : indexedScores) {
+            if (row.getSimilarityScore() != null && row.getSimilarityScore() >= SIMILARITY_THRESHOLD) {
+                photoUserMatchRepository.upsertMatch(
+                        UUID.randomUUID(),
+                        row.getPhotoId(),
+                        roomId,
+                        userId,
+                        row.getSimilarityScore(),
+                        Instant.now()
+                );
+            }
+        }
+
+        // Retroactively index and match any legacy completed photos not yet in photo_faces.
+        for (Photo photo : completedPhotos) {
+            if (photo.isFacesIndexed()) {
+                continue;
+            }
+            try {
+                extractIndexAndMatchPhoto(roomId, photo);
+                photoRepository.markFacesIndexed(photo.getId());
+            } catch (Exception ex) {
+                log.warn("Failed retroactive face matching for photo {} (id: {}) and user {}: {}",
+                        photo.getFileName(), photo.getId(), userId, ex.getMessage());
+            }
+        }
+    }
+
+    private void extractIndexAndMatchPhoto(UUID roomId, Photo photo) {
+        byte[] imageBytes = storageService.getObjectAsBytes(photo.getObjectKey());
+        List<AiServiceClient.FaceDetail> faces = aiServiceClient.extractFaces(imageBytes, photo.getFileName());
+
+        log.info("Photo {} (id: {}) has {} faces detected", photo.getFileName(), photo.getId(), faces.size());
+
+        photoRepository.deleteFacesByPhotoId(photo.getId());
+        Instant now = Instant.now();
+
+        for (int faceIndex = 0; faceIndex < faces.size(); faceIndex++) {
+            AiServiceClient.FaceDetail face = faces.get(faceIndex);
+            List<Float> embedding = face.embedding();
+            if (embedding == null || embedding.isEmpty()) {
+                continue;
+            }
+
+            String vectorLiteral = toVectorLiteral(embedding);
+            float clampedConfidence = Math.max(0.0f, Math.min(1.0f, face.confidence()));
+            String bboxJson = toBboxJson(face.bbox());
+
+            photoRepository.upsertPhotoFace(
+                    UUID.randomUUID(),
+                    photo.getId(),
+                    faceIndex,
+                    clampedConfidence,
+                    bboxJson,
+                    vectorLiteral,
+                    now
+            );
+
+            List<MemberMatchProjection> matches = roomMemberRepository.findMatchingMembersInRoom(
+                    roomId,
+                    vectorLiteral,
+                    SIMILARITY_THRESHOLD
+            );
+
+            for (MemberMatchProjection match : matches) {
+                photoUserMatchRepository.upsertMatch(
+                        UUID.randomUUID(),
+                        photo.getId(),
+                        roomId,
+                        match.getUserId(),
+                        match.getSimilarityScore(),
+                        now
+                );
+            }
+        }
+    }
+
+    public static String toVectorLiteral(float[] embedding) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < embedding.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(embedding[i]);
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private String toVectorLiteral(List<Float> embedding) {
+        return "[" + embedding.stream()
+                .map(Object::toString)
+                .collect(Collectors.joining(",")) + "]";
+    }
+
+    private String toBboxJson(List<Integer> bbox) {
+        if (bbox == null || bbox.isEmpty()) {
+            return "[]";
+        }
+        return "[" + bbox.stream()
+                .map(Object::toString)
+                .collect(Collectors.joining(",")) + "]";
     }
 }

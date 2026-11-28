@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Images,
   Check,
@@ -14,6 +14,7 @@ import {
   CheckSquare,
   Square,
   User,
+  Camera,
 } from 'lucide-react';
 import { PhotoItem, DownloadItemDto, RoomStatusResponse } from '../types';
 import { roomService } from '../services/roomService';
@@ -22,13 +23,17 @@ import { ZipDownloadButton } from './ZipDownloadButton';
 interface RoomGalleryProps {
   roomId: string;
   isLeader: boolean;
+  hasEnrolledFace?: boolean;
   onOpenUpload?: () => void;
+  onEnrollSelfie?: () => void;
 }
 
 export const RoomGallery: React.FC<RoomGalleryProps> = ({
   roomId,
   isLeader,
+  hasEnrolledFace,
   onOpenUpload,
+  onEnrollSelfie,
 }) => {
   // Tabs: 'forYou' vs 'all'
   const [activeTab, setActiveTab] = useState<'forYou' | 'all'>('forYou');
@@ -43,6 +48,8 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
 
   // Background processing status
   const [roomStatus, setRoomStatus] = useState<RoomStatusResponse | null>(null);
+  const wasProcessingRef = useRef(false);
+  const backfillPollCountRef = useRef(0);
 
   // Fetch photos helper
   const fetchPhotos = useCallback(async () => {
@@ -55,6 +62,9 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
       setForYouPhotos(myPhotos);
       setAllPhotos(entireGallery);
       setRoomStatus(status);
+      wasProcessingRef.current = Boolean(
+        status.isProcessing || status.pendingCount > 0 || status.processingCount > 0
+      );
     } catch (err: unknown) {
       console.warn('Failed to fetch room photos:', err);
     } finally {
@@ -65,6 +75,7 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
   // Initial load
   useEffect(() => {
     let isSubscribed = true;
+    backfillPollCountRef.current = 0;
 
     const loadInitialPhotos = async () => {
       try {
@@ -77,6 +88,9 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
           setForYouPhotos(myPhotos);
           setAllPhotos(entireGallery);
           setRoomStatus(status);
+          wasProcessingRef.current = Boolean(
+            status.isProcessing || status.pendingCount > 0 || status.processingCount > 0
+          );
           setIsLoading(false);
         }
       } catch (err: unknown) {
@@ -94,7 +108,7 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
     };
   }, [roomId]);
 
-  // Async Polling: Poll every 5 seconds if photos are pending or processing
+  // Async Polling: Poll every 5 seconds while photos are processing or legacy scores are backfilling
   useEffect(() => {
     let interval: NodeJS.Timeout | null = null;
 
@@ -103,7 +117,23 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
         const status = await roomService.getRoomStatus(roomId);
         setRoomStatus(status);
 
-        if (status.isProcessing || status.pendingCount > 0 || status.processingCount > 0) {
+        const currentlyProcessing = Boolean(
+          status.isProcessing || status.pendingCount > 0 || status.processingCount > 0
+        );
+        const justFinishedProcessing = wasProcessingRef.current && !currentlyProcessing;
+        wasProcessingRef.current = currentlyProcessing;
+
+        const needsBackfillScore =
+          Boolean(hasEnrolledFace) &&
+          backfillPollCountRef.current < 5 &&
+          allPhotos.some(
+            (p) => p.status === 'COMPLETED' && (p.similarityScore === null || p.similarityScore === undefined)
+          );
+
+        if (currentlyProcessing || justFinishedProcessing || needsBackfillScore) {
+          if (needsBackfillScore) {
+            backfillPollCountRef.current += 1;
+          }
           const [myPhotos, entireGallery] = await Promise.all([
             roomService.getMyPhotos(roomId),
             roomService.getAllPhotos(roomId),
@@ -121,7 +151,7 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [roomId]);
+  }, [roomId, hasEnrolledFace, allPhotos]);
 
   const currentList = useMemo(() => {
     return activeTab === 'forYou' ? forYouPhotos : allPhotos;
@@ -285,6 +315,22 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
         </div>
       </div>
 
+      {/* Prompt host/member without a selfie to enroll if they want personal match percentages */}
+      {!isLoading && hasEnrolledFace === false && onEnrollSelfie && allPhotos.length > 0 && (
+        <div className="mt-5 rounded-xl border border-white/[0.08] bg-[#101319] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <p className="text-xs text-slate-300">
+            Enroll a quick selfie to see your face matching percentage on every photo in this room.
+          </p>
+          <button
+            onClick={onEnrollSelfie}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#1a1e27] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#222834] transition-colors flex-shrink-0"
+          >
+            <Camera className="h-3.5 w-3.5 text-[#ff7054]" />
+            <span>Add my selfie</span>
+          </button>
+        </div>
+      )}
+
       {/* Gallery Grid Content */}
       {isLoading ? (
         <div className="py-24 text-center flex flex-col items-center justify-center">
@@ -359,8 +405,14 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
                 </div>
 
                 {/* Match Score Indicator (Top Right) */}
-                {photo.similarityScore !== undefined && photo.similarityScore > 0 && (
-                  <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded bg-black/60 backdrop-blur-md px-2 py-0.5 text-[10px] font-mono text-slate-200 border border-white/10">
+                {photo.similarityScore !== undefined && photo.similarityScore !== null && (
+                  <div
+                    className={`absolute top-2.5 right-2.5 z-10 flex items-center gap-1 rounded backdrop-blur-md px-2 py-0.5 text-[10px] font-mono border ${
+                      photo.similarityScore >= 0.4
+                        ? 'bg-emerald-950/75 text-emerald-200 border-emerald-500/40'
+                        : 'bg-black/65 text-slate-300 border-white/15'
+                    }`}
+                  >
                     <span>{Math.round(photo.similarityScore * 100)}% match</span>
                   </div>
                 )}
@@ -451,8 +503,12 @@ export const RoomGallery: React.FC<RoomGalleryProps> = ({
               </span>
 
               <div className="flex items-center gap-3">
-                {activeLightboxPhoto.similarityScore !== undefined && (
-                  <span className="text-[11px] font-mono text-slate-400">
+                {activeLightboxPhoto.similarityScore !== undefined && activeLightboxPhoto.similarityScore !== null && (
+                  <span
+                    className={`text-[11px] font-mono ${
+                      activeLightboxPhoto.similarityScore >= 0.4 ? 'text-emerald-300' : 'text-slate-400'
+                    }`}
+                  >
                     {Math.round(activeLightboxPhoto.similarityScore * 100)}% match
                   </span>
                 )}

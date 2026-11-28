@@ -37,6 +37,10 @@ public class Photo {
     private String status = "PENDING"; // "PENDING", "PROCESSING", "COMPLETED", "FAILED"
 
     @Builder.Default
+    @Column(name = "faces_indexed", nullable = false)
+    private boolean facesIndexed = false;
+
+    @Builder.Default
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt = Instant.now();
 }

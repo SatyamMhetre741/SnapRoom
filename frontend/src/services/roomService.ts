@@ -124,8 +124,23 @@ export const roomService = {
       },
       body: JSON.stringify({ items }),
     });
-    if (!response.ok) throw new Error(`Failed to generate ZIP archive: HTTP ${response.status}`);
-    return response.blob();
+    if (!response.ok) {
+      let message = `Failed to generate ZIP archive (HTTP ${response.status})`;
+      try {
+        const errorData = (await response.json()) as { message?: string };
+        if (errorData?.message) {
+          message = errorData.message;
+        }
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    if (blob.size === 0) {
+      throw new Error('ZIP archive returned empty.');
+    }
+    return blob;
   },
 
   getAllLocalRooms,

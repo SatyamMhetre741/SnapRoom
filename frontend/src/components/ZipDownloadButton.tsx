@@ -43,7 +43,7 @@ export const ZipDownloadButton: React.FC<ZipDownloadButtonProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      window.URL.revokeObjectURL(downloadUrl);
+      setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000);
 
       try {
         confetti({

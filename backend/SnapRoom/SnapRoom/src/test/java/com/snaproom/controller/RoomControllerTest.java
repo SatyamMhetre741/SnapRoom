@@ -2,6 +2,9 @@ package com.snaproom.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.snaproom.dto.CreateRoomRequest;
+import com.snaproom.dto.DownloadItemDto;
+import com.snaproom.dto.DownloadZipRequest;
+import com.snaproom.dto.MemberRequestResponse;
 import com.snaproom.dto.RoomResponse;
 import com.snaproom.dto.RoomStatusResponse;
 import com.snaproom.security.UserPrincipal;
@@ -18,15 +21,20 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.method.annotation.AuthenticationPrincipalArgumentResolver;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doNothing;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -152,5 +160,85 @@ class RoomControllerTest {
         mockMvc.perform(delete("/api/rooms/" + roomId)
                         .principal(auth))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    @DisplayName("GET /api/rooms/{roomId}/join-requests should return pending guest requests for host")
+    void testGetJoinRequests() throws Exception {
+        UUID leaderId = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        UUID memberId = UUID.randomUUID();
+        UUID guestId = UUID.randomUUID();
+        UserPrincipal principal = new UserPrincipal(leaderId, "leader@snaproom.local", "Leader User", "");
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        MemberRequestResponse req = new MemberRequestResponse(
+                memberId,
+                guestId,
+                "Guest User",
+                "guest@snaproom.local",
+                "PENDING",
+                Instant.now()
+        );
+        when(roomService.getJoinRequests(roomId, leaderId)).thenReturn(List.of(req));
+
+        mockMvc.perform(get("/api/rooms/" + roomId + "/join-requests")
+                        .principal(auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].memberId").value(memberId.toString()))
+                .andExpect(jsonPath("$[0].displayName").value("Guest User"))
+                .andExpect(jsonPath("$[0].approvalStatus").value("PENDING"));
+    }
+
+    @Test
+    @DisplayName("POST /api/rooms/{roomId}/join-requests/{memberId}/approve should admit guest")
+    void testApproveJoinRequest() throws Exception {
+        UUID leaderId = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        UUID memberId = UUID.randomUUID();
+        UserPrincipal principal = new UserPrincipal(leaderId, "leader@snaproom.local", "Leader User", "");
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        doNothing().when(roomService).updateJoinRequest(roomId, memberId, leaderId, true);
+
+        mockMvc.perform(post("/api/rooms/" + roomId + "/join-requests/" + memberId + "/approve")
+                        .principal(auth))
+                .andExpect(status().isNoContent());
+
+        verify(roomService).updateJoinRequest(roomId, memberId, leaderId, true);
+    }
+
+    @Test
+    @DisplayName("POST /api/rooms/{roomId}/download-zip should validate upfront and stream zip")
+    void testDownloadZip() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID roomId = UUID.randomUUID();
+        UserPrincipal principal = new UserPrincipal(userId, "member@snaproom.local", "Member", "");
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(auth);
+
+        List<DownloadItemDto> items = List.of(new DownloadItemDto("rooms/" + roomId + "/p1.jpg", "p1.jpg"));
+        DownloadZipRequest request = new DownloadZipRequest(items);
+
+        when(roomService.prepareZipDownload(eq(roomId), eq(items), eq(userId))).thenReturn(items);
+        doAnswer(invocation -> {
+            java.io.OutputStream os = invocation.getArgument(1);
+            os.write(new byte[]{80, 75, 5, 6});
+            return null;
+        }).when(roomService).writeZipArchive(eq(items), any());
+
+        MvcResult mvcResult = mockMvc.perform(post("/api/rooms/" + roomId + "/download-zip")
+                        .principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(mvcResult))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("application/zip"))
+                .andExpect(content().bytes(new byte[]{80, 75, 5, 6}));
     }
 }

@@ -25,6 +25,17 @@ public interface RoomMemberRepository extends JpaRepository<RoomMember, UUID> {
 
     List<RoomMember> findByRoomIdAndApprovalStatus(UUID roomId, String approvalStatus);
 
+    @Query("""
+        SELECT rm FROM RoomMember rm
+        JOIN FETCH rm.user
+        WHERE rm.room.id = :roomId AND rm.approvalStatus = :approvalStatus
+        ORDER BY rm.enrolledAt DESC
+        """)
+    List<RoomMember> findByRoomIdAndApprovalStatusWithUser(
+        @Param("roomId") UUID roomId,
+        @Param("approvalStatus") String approvalStatus
+    );
+
     @Query(value = """
         SELECT rm.user_id AS userId,
                CAST((1 - (rm.embedding <=> CAST(:probeVector AS vector))) AS REAL) AS similarityScore

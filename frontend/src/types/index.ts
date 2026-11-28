@@ -21,6 +21,7 @@ export interface Room {
   photoCount?: number;
   userRole?: RoomRole;
   membershipStatus?: MembershipStatus;
+  hasEnrolledFace?: boolean;
 }
 
 export interface PhotoItem {

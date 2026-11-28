@@ -170,9 +170,13 @@ function JoinRoomContent() {
                   <div className="h-12 w-12 rounded-full bg-emerald-500/10 text-emerald-400 flex items-center justify-center mx-auto mb-3">
                     <Check className="h-6 w-6" />
                   </div>
-                  <h3 className="text-lg font-semibold text-white mb-1">Access requested</h3>
+                  <h3 className="text-lg font-semibold text-white mb-1">
+                    {enrollmentSuccess.role === 'LEADER' ? 'Selfie enrolled' : 'Access requested'}
+                  </h3>
                   <p className="text-xs text-slate-400 leading-relaxed mb-5">
-                    Your face alignment was processed. As soon as the host approves your request, your matched photos will appear in your gallery.
+                    {enrollmentSuccess.role === 'LEADER'
+                      ? 'Your face alignment was processed. Your match percentages are now available across your event gallery.'
+                      : 'Your face alignment was processed. As soon as the host approves your request, your matched photos will appear in your gallery.'}
                   </p>
                   <button
                     onClick={() => router.push(`/rooms/${room.id}`)}
