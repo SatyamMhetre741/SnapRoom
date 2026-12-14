@@ -25,7 +25,7 @@ public class HealthController {
     private final JdbcTemplate jdbcTemplate;
     private final StorageService storageService;
 
-    @Value("${storage.bucket-name:${r2.bucket-name:snaproom}}")
+    @Value("${storage.bucket-name:${r2.bucket-name}}")
     private String bucketName;
 
     @Value("${storage.endpoint:${r2.endpoint:}}")

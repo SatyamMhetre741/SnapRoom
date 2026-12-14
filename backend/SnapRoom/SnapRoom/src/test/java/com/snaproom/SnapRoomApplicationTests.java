@@ -25,7 +25,7 @@ class SnapRoomApplicationTests {
     @Autowired
     private S3Client s3Client;
 
-    @Value("${storage.bucket-name:${r2.bucket-name:snaproom}}")
+    @Value("${storage.bucket-name:${r2.bucket-name}}")
     private String bucketName;
 
     @Test

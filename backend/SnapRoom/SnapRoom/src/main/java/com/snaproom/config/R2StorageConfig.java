@@ -1,5 +1,6 @@
 package com.snaproom.config;
 
+import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -33,11 +34,25 @@ public class R2StorageConfig {
     @Value("${storage.region:${r2.region:auto}}")
     private String region;
 
-    @Value("${storage.access-key-id:${r2.access-key-id:${aws.access-key-id:test}}}")
+    @Value("${storage.access-key-id:${r2.access-key-id:${aws.access-key-id}}}")
     private String accessKey;
 
-    @Value("${storage.secret-access-key:${r2.secret-access-key:${aws.secret-access-key:test}}}")
+    @Value("${storage.secret-access-key:${r2.secret-access-key:${aws.secret-access-key}}}")
     private String secretKey;
+
+    @PostConstruct
+    public void validateConfig() {
+        if (accessKey == null || accessKey.isBlank() || secretKey == null || secretKey.isBlank()) {
+            throw new IllegalStateException(
+                    "Storage credentials must be provided via OS environment variables (R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)."
+            );
+        }
+        if ("auto".equalsIgnoreCase(region) && resolveEndpointUri() == null) {
+            throw new IllegalStateException(
+                    "Cloudflare R2 endpoint must be provided via OS environment variables (STORAGE_ENDPOINT, R2_ENDPOINT, or R2_ACCOUNT_ID)."
+            );
+        }
+    }
 
     private URI resolveEndpointUri() {
         if (endpoint != null && !endpoint.isBlank()) {

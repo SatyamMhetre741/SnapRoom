@@ -1,4 +1,11 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8080/api';
+const RAW_API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL?.trim().replace(/\/+$/, '') || '';
+
+export function getApiBaseUrl(): string {
+  if (!RAW_API_BASE_URL) {
+    throw new Error('NEXT_PUBLIC_API_BASE_URL environment variable is not configured.');
+  }
+  return RAW_API_BASE_URL;
+}
 
 const TOKEN_STORAGE_KEY = 'snaproom_jwt_token';
 const USER_STORAGE_KEY = 'snaproom_current_user';
@@ -43,7 +50,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const { params, skipAuth, headers = {}, ...customConfig } = options;
 
-  let url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+  let url = `${getApiBaseUrl()}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
   if (params) {
     const searchParams = new URLSearchParams();
@@ -133,5 +140,3 @@ export async function apiRequest<T>(
     );
   }
 }
-
-export { API_BASE_URL };

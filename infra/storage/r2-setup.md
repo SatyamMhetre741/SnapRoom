@@ -8,14 +8,14 @@ SnapRoom uses Cloudflare R2 for zero-egress object storage. Photos are uploaded 
 
 1. Log in to the [Cloudflare Dashboard](https://dash.cloudflare.com/).
 2. In the left navigation sidebar, select **R2 Storage**.
-3. Under **Account Details** on the right side of the page, find your **Account ID** (a 32-character hexadecimal string, e.g. `262af2d41e3ec867962c3fe20b9481c9`).
+3. Under **Account Details** on the right side of the page, find your **Account ID** (a 32-character hexadecimal string, e.g. `0123456789abcdef0123456789abcdef`).
 4. Copy the **S3 API** URL, which has the format:
    ```text
    https://<ACCOUNT_ID>.r2.cloudflarestorage.com
    ```
-5. Set this in `.env`:
-   ```env
-   STORAGE_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+5. Provide this as an OS environment variable:
+   ```bash
+   export STORAGE_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
    ```
 
 ---
@@ -23,7 +23,7 @@ SnapRoom uses Cloudflare R2 for zero-egress object storage. Photos are uploaded 
 ## 2. Create the R2 Bucket
 
 1. In the **R2** dashboard, click **Create bucket**.
-2. Enter the bucket name: `snaproom` (or your preferred name, matching `R2_BUCKET_NAME` in `.env`).
+2. Enter the bucket name: `snaproom` (or your preferred name, matching the `STORAGE_BUCKET_NAME` / `R2_BUCKET_NAME` OS environment variable).
 3. Set the location to **Automatic** (or your preferred region).
 4. Click **Create Bucket**.
 
@@ -47,18 +47,17 @@ SnapRoom uses Cloudflare R2 for zero-egress object storage. Photos are uploaded 
 
 ## 4. Configure CORS Policy on the Bucket (Critical!)
 
-Because users' web browsers upload photos directly to Cloudflare R2 via presigned `PUT` requests from `http://localhost:3000`, **CORS must be enabled on the bucket** or uploads will be blocked by browser CORS security policies.
+Because users' web browsers upload photos directly to Cloudflare R2 via presigned `PUT` requests from your frontend origin, **CORS must be enabled on the bucket** or uploads will be blocked by browser CORS security policies.
 
 1. In the R2 dashboard, click on your bucket (`snaproom`).
 2. Go to the **Settings** tab.
 3. Scroll down to **CORS Policy** and click **Add CORS Policy** (or **Edit CORS Policy**).
-4. Paste the contents of `infra/storage/cors-policy.json`:
+4. Paste the contents of `infra/storage/cors-policy.json` (replacing `https://your-frontend-domain.com` with your production frontend origin):
    ```json
    [
      {
        "AllowedOrigins": [
-         "http://localhost:3000",
-         "http://127.0.0.1:3000",
+         "https://your-frontend-domain.com",
          "https://*.vercel.app"
        ],
        "AllowedMethods": [

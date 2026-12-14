@@ -1,4 +1,4 @@
-import { apiRequest, API_BASE_URL, getAuthToken } from './apiClient';
+import { apiRequest, getApiBaseUrl, getAuthToken } from './apiClient';
 import {
   Room,
   EnrollmentResponse,
@@ -116,7 +116,7 @@ export const roomService = {
    */
   async downloadZip(roomId: string, items: DownloadItemDto[]): Promise<Blob> {
     const token = getAuthToken();
-    const response = await fetch(`${API_BASE_URL}/rooms/${roomId}/download-zip`, {
+    const response = await fetch(`${getApiBaseUrl()}/rooms/${roomId}/download-zip`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

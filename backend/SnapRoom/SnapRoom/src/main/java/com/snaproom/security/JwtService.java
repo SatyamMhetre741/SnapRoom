@@ -15,7 +15,7 @@ import java.util.UUID;
 @Service
 public class JwtService {
 
-    @Value("${jwt.secret:snaproom-super-secret-key-that-is-at-least-256-bits-long-for-jwt-signing-2026!}")
+    @Value("${jwt.secret}")
     private String secret;
 
     @Value("${jwt.expiration-ms:604800000}")
@@ -25,11 +25,12 @@ public class JwtService {
 
     @PostConstruct
     public void init() {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalStateException("JWT_SECRET environment variable must be set.");
+        }
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < 32) {
-            byte[] padded = new byte[32];
-            System.arraycopy(keyBytes, 0, padded, 0, Math.min(keyBytes.length, 32));
-            keyBytes = padded;
+            throw new IllegalStateException("JWT_SECRET must be at least 32 bytes (256 bits).");
         }
         this.secretKey = Keys.hmacShaKeyFor(keyBytes);
     }

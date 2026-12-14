@@ -110,7 +110,6 @@ SendMyPics/
 ├── scripts/                   -> Local PowerShell startup scripts
 ├── docker-compose.yaml        -> Docker Compose for Postgres, AI, and Backend
 ├── start-all.bat              -> Windows launcher script
-├── .env.example               -> Environment variable template
 └── README.md
 ```
 
@@ -157,15 +156,25 @@ Core runtime tables: `users`, `rooms`, `room_members` (with `vector(512)` embedd
 - **Node.js 20+** — for the Next.js frontend
 - **Python 3.11** — for running the AI service outside Docker
 
-### 1. Clone & Configure
+### 1. Clone & Configure OS Environment Variables
+
+All runtime configuration and secrets must be provided via OS environment variables (for example via your host shell, systemd `EnvironmentFile`, container orchestrator, or secret manager) — no `.env` files are loaded by the application.
 
 ```bash
 git clone https://github.com/SatyamMhetre741/SnapRoom.git
 cd SendMyPics
 
-# Copy and edit the environment file
-cp .env.example .env
-# Edit .env with your database credentials, JWT secret, and R2/S3 keys
+# Export required OS environment variables before starting services
+export POSTGRES_USER=...
+export POSTGRES_PASSWORD=...
+export POSTGRES_DB=...
+export JWT_SECRET=... # At least 32 bytes (256 bits)
+export STORAGE_ENDPOINT=https://<account_id>.r2.cloudflarestorage.com
+export STORAGE_BUCKET_NAME=...
+export R2_ACCESS_KEY_ID=...
+export R2_SECRET_ACCESS_KEY=...
+export CORS_ALLOWED_ORIGINS=https://your-frontend-domain.com
+export NEXT_PUBLIC_API_BASE_URL=https://api.your-frontend-domain.com/api
 ```
 
 ### 2. Start the Infrastructure
@@ -177,23 +186,24 @@ docker compose up -d --build
 
 This starts:
 
-| Service | URL | Description |
+| Service | Port / Scope | Description |
 |---|---|---|
-| PostgreSQL | `localhost:5433` | Database with `pgvector` extension |
-| AI Service | `localhost:8001` | InsightFace face extraction API |
-| Spring Boot | `localhost:8080` | Core REST API |
+| PostgreSQL | `127.0.0.1:5433` (host-local) | Database with `pgvector` extension |
+| AI Service | Internal Compose network (`8001`) | InsightFace face extraction API |
+| Spring Boot | `0.0.0.0:8080` (`SERVER_PORT`) | Core REST API |
 
-*(On Windows, you can also run services locally without Dockerizing backend/frontend via `start-all.bat` or the scripts in `scripts/`.)*
+*(For standalone backend execution without Docker Compose, also set `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, and `AI_SERVICE_URL` in the OS environment.)*
 
-### 3. Start the Frontend
+### 3. Build & Start the Frontend
 
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run build
+npm run start
 ```
 
-The frontend will be available at **http://localhost:3000**.
+`NEXT_PUBLIC_API_BASE_URL` must be present in the OS environment at `npm run build` time so Next.js embeds the production API URL into the client bundle.
 
 ### 4. Configure Object Storage
 
@@ -201,23 +211,26 @@ SnapRoom uses S3-compatible object storage for photos. Set up one of:
 
 - **Cloudflare R2** (recommended for production — zero egress fees)
 - **AWS S3**
-- **MinIO** (local development)
+- **MinIO** (self-hosted S3-compatible storage)
 
 Apply the CORS policy from [infra/storage/cors-policy.json](infra/storage/cors-policy.json) to your bucket to allow presigned `PUT` and `GET` requests from the browser. See [infra/storage/r2-setup.md](infra/storage/r2-setup.md) for step-by-step R2 setup.
 
-### Environment Variables
+### Required & Optional OS Environment Variables
 
-| Variable | Description |
-|---|---|
-| `POSTGRES_HOST` / `PORT` / `DB` / `USER` / `PASSWORD` | PostgreSQL connection |
-| `SPRING_DATASOURCE_URL` / `USERNAME` / `PASSWORD` | Spring Boot datasource |
-| `JWT_SECRET` | 256-bit secret key for signing JWT tokens |
-| `AI_SERVICE_URL` | URL to the FastAPI AI service (`http://localhost:8001` local, `http://ai-service:8001` in Compose) |
-| `STORAGE_ENDPOINT` | S3/R2 endpoint URL |
-| `STORAGE_REGION` | Storage region (`auto` for R2) |
-| `STORAGE_BUCKET_NAME` / `R2_BUCKET_NAME` | Bucket name (default: `snaproom`) |
-| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Cloudflare R2 API credentials (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` also supported) |
-| `NEXT_PUBLIC_API_BASE_URL` | Frontend to Backend API base URL (default: `http://localhost:8080/api`) |
+| Variable | Scope | Description |
+|---|---|---|
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | Postgres / Compose | PostgreSQL database credentials (required in Compose) |
+| `SPRING_DATASOURCE_URL` / `USERNAME` / `PASSWORD` | Backend | PostgreSQL JDBC connection (auto-wired from `POSTGRES_*` in Compose) |
+| `JWT_SECRET` | Backend | Secret key (>= 32 bytes / 256 bits) for signing JWT tokens (required) |
+| `JWT_EXPIRATION_MS` | Backend | JWT lifetime in milliseconds (default: `604800000`) |
+| `AI_SERVICE_URL` | Backend | Internal URL to FastAPI AI service (auto-wired to `http://ai-service:8001` in Compose) |
+| `STORAGE_ENDPOINT` / `R2_ENDPOINT` / `R2_ACCOUNT_ID` | Backend | S3/R2 endpoint URL or Cloudflare Account ID |
+| `STORAGE_REGION` / `R2_REGION` | Backend | Storage region (default: `auto` for R2) |
+| `STORAGE_BUCKET_NAME` / `R2_BUCKET_NAME` | Backend | Object storage bucket name (required) |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | Backend | S3/R2 API credentials (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` also supported; required) |
+| `CORS_ALLOWED_ORIGINS` | Backend | Comma-separated allowed frontend origins/patterns for CORS (e.g. `https://app.example.com`) |
+| `INSIGHTFACE_MODEL` / `EXECUTION_PROVIDER` / `DET_THRESH` | AI Service | InsightFace model pack (`buffalo_l`), ONNX provider (`CPUExecutionProvider`), detection threshold (`0.5`) |
+| `NEXT_PUBLIC_API_BASE_URL` | Frontend | Backend API base URL baked into Next.js at build time (required) |
 
 ---
 

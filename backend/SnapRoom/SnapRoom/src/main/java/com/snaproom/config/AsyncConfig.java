@@ -15,7 +15,7 @@ import java.util.concurrent.Executor;
 @EnableAsync
 public class AsyncConfig {
 
-    @Value("${ai.service.url:http://localhost:8001}")
+    @Value("${ai.service.url}")
     private String aiServiceUrl;
 
     @Bean(name = "photoTaskExecutor")
@@ -31,6 +31,9 @@ public class AsyncConfig {
 
     @Bean
     public RestClient restClient() {
+        if (aiServiceUrl == null || aiServiceUrl.isBlank()) {
+            throw new IllegalStateException("AI_SERVICE_URL environment variable must be set.");
+        }
         // Uvicorn serves the internal AI endpoint over HTTP/1.1. Explicitly
         // use the URLConnection-based request factory so the JDK client does
         // not attempt an h2c upgrade, which Uvicorn logs as an unsupported
